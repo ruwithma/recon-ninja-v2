@@ -709,6 +709,27 @@ async def run_web_devtools(
     # 4. Probe known API endpoints (quick, single-connection checks)
     # ------------------------------------------------------------------
     api_hits: dict[str, str] = {}  # tool_name → endpoint that returned 200
+    # Baseline check: determine what a non-existent endpoint returns
+    _baseline_api_status = ""
+    _baseline_api_redirect = ""
+    if shutil.which("curl"):
+        try:
+            _bl_rc, _bl_stdout, _ = await run_tool(
+                cmd=[
+                    "curl", "-sI", "-o", "/dev/null",
+                    "-w", "%{http_code} %{redirect_url}",
+                    "--max-time", "5",
+                    f"{url}/rn_devtools_baseline_check_404",
+                ],
+                timeout=8,
+            )
+            if _bl_rc == 0 and _bl_stdout.strip():
+                _bl_parts = _bl_stdout.strip().split(maxsplit=1)
+                _baseline_api_status = _bl_parts[0] if _bl_parts else ""
+                _baseline_api_redirect = _bl_parts[1] if len(_bl_parts) > 1 else ""
+        except Exception:
+            pass
+
     for sig in DEVTOOL_SIGNATURES:
         for endpoint in sig.get("api_endpoints", []):
             probe_url = f"{url}{endpoint}"
@@ -716,14 +737,31 @@ async def run_web_devtools(
                 rc_probe, stdout_probe, _ = await run_tool(
                     cmd=[
                         "curl", "-sI", "-o", "/dev/null",
-                        "-w", "%{http_code}",
+                        "-w", "%{http_code} %{redirect_url}",
                         "--max-time", "5",
                         probe_url,
                     ],
                     timeout=8,
                 )
-                if rc_probe == 0 and stdout_probe.strip() in ("200", "301", "302", "401", "403"):
+                if rc_probe != 0:
+                    continue
+                status = stdout_probe.strip().split(maxsplit=1)[0] if stdout_probe.strip() else ""
+                redirect = stdout_probe.strip().split(maxsplit=1)[1] if len(stdout_probe.strip().split(maxsplit=1)) > 1 else ""
+
+                # Accept definitive responses: 200 (found), 401 (auth required),
+                # 403 (forbidden but exists).  For 301/302, only accept if
+                # the redirect destination differs from the baseline (catch-all
+                # redirect servers return 301 for EVERYTHING to the same URL).
+                if status in ("200", "401", "403"):
                     api_hits.setdefault(sig["name"], endpoint)
+                elif status in ("301", "302") and status != _baseline_api_status:
+                    # Different status from baseline → likely a real redirect
+                    api_hits.setdefault(sig["name"], endpoint)
+                elif status in ("301", "302") and redirect != _baseline_api_redirect:
+                    # Same status but different redirect target → likely real
+                    api_hits.setdefault(sig["name"], endpoint)
+                # If 301/302 matches baseline (same status + same redirect),
+                # it's a catch-all false positive — skip it.
             except Exception:
                 pass
 
@@ -737,11 +775,35 @@ async def run_web_devtools(
         matched = _match_signature(sig, page_title, body, headers_raw, port)
 
         # Also consider it a match if a known API endpoint returned
-        # a non-404 response AND the port matches known ports
+        # a validated (non-catch-all) response.  If the tool specifies
+        # known_ports, the port must match; otherwise we require at
+        # least a 200/401/403 response (not just a redirect) to
+        # avoid false positives from catch-all servers.
         if not matched and sig["name"] in api_hits:
             known_ports = sig.get("known_ports", set())
-            if not known_ports or port in known_ports:
+            if known_ports and port in known_ports:
                 matched = True
+            elif not known_ports:
+                # No known_ports restriction — only accept if the API
+                # hit returned a definitive status (not a redirect).
+                # Redirect-only matches on unknown ports are too prone
+                # to false positives from catch-all servers.
+                endpoint = api_hits[sig["name"]]
+                probe_url = f"{url}{endpoint}"
+                try:
+                    _verify_rc, _verify_stdout, _ = await run_tool(
+                        cmd=[
+                            "curl", "-sI", "-o", "/dev/null",
+                            "-w", "%{http_code}",
+                            "--max-time", "5",
+                            probe_url,
+                        ],
+                        timeout=8,
+                    )
+                    if _verify_rc == 0 and _verify_stdout.strip() in ("200", "401", "403"):
+                        matched = True
+                except Exception:
+                    pass
 
         if matched:
             detected_tools.append(sig)

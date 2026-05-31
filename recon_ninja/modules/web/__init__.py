@@ -497,7 +497,7 @@ async def _scan_port(
                 # Only probe if the vhost doesn't require auth (401
                 # means we can't get meaningful path results anyway).
                 from recon_ninja.modules.web.web_dirfuzz import COMMON_PATHS, _check_path, _head_status
-                _vh_baseline_status, _vh_baseline_redirect, _vh_baseline_size = (
+                _vh_baseline_status, _vh_baseline_redirect, _vh_baseline_size, _vh_baseline_initial_status = (
                     await _head_status(_vhost_url, "/rn_404_baseline_check")
                 )
                 _vh_path_semaphore = asyncio.Semaphore(5)
@@ -509,7 +509,7 @@ async def _scan_port(
                         return await _check_path(
                             vh_url, p, s,
                             _vh_baseline_status, _vh_baseline_redirect,
-                            _vh_baseline_size,
+                            _vh_baseline_size, _vh_baseline_initial_status,
                         )
 
                 _vh_path_tasks = [

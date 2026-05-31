@@ -451,6 +451,6 @@ async def run_attack_playbooks_module(
         status="done",
         findings=findings,
         raw_output=f"Generated {len(findings)} attack playbooks",
-        output_dir=output_dir,
+        output_file=output_dir,
         duration_seconds=_time.monotonic() - start_time,
     )

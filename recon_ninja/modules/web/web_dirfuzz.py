@@ -326,8 +326,8 @@ def _severity_for_status(status: int, path: str) -> Severity:
     return Severity.INFO
 
 
-async def _head_status(url: str, path: str) -> tuple[int | None, str, int]:
-    """Run a GET request (discarding body) and return status code, redirect URL, and size.
+async def _head_status(url: str, path: str) -> tuple[int | None, str, int, int | None]:
+    """Run a GET request (discarding body) and return status code, redirect URL, size, and initial status.
 
     Uses ``curl -s -o /dev/null`` (NOT ``-I``/HEAD) because:
 
@@ -337,32 +337,60 @@ async def _head_status(url: str, path: str) -> tuple[int | None, str, int]:
       response body sizes, which requires actually downloading the body.
     * ``-o /dev/null`` discards the body so memory usage stays low.
 
-    Returns ``(status_code, redirect_url, size)`` where *size* is the
-    number of bytes in the response body.
+    Returns ``(status_code, redirect_url, size, initial_status)`` where
+    *status_code* is the **final** HTTP status (after following redirects),
+    *size* is the number of bytes in the response body, and *initial_status*
+    is the status of the **first** response (before following any redirects).
+    *initial_status* is crucial for filtering false-positive 301 redirects
+    from feroxbuster/gobuster, which report the pre-redirect status code.
     """
     full_url = f"{url}{path}"
     try:
         _rc, stdout, _stderr = await run_tool(
             cmd=[
                 "curl", "-s", "-o", "/dev/null",
-                "-w", "%{http_code} %{redirect_url} %{size_download}",
+                "-w", "%{http_code} %{redirect_url} %{size_download} %{http_code}",
                 "--connect-timeout", "3",
                 "--max-time", "8",
-                "-L",  # follow redirects to get final size
-                full_url,
+                full_url,  # NO -L: get the initial (pre-redirect) status first
             ],
             timeout=12,
         )
-        parts = stdout.strip().split(maxsplit=2)
+        parts = stdout.strip().split(maxsplit=3)
         if not parts:
-            return None, "", 0
+            return None, "", 0, None
         status_code = int(parts[0]) if parts[0].isdigit() else None
         redirect_url = parts[1] if len(parts) > 1 else ""
         size = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        return status_code, redirect_url, size
+        # When -L is NOT used, http_code appears once as the initial status
+        initial_status = status_code
+
+        # If there was a redirect, also get the final (followed) status + size
+        # by re-running with -L.  The final size is needed for accurate
+        # baseline comparison of catch-all pages.
+        if status_code in (301, 302, 303, 307, 308) and redirect_url:
+            _rc2, stdout2, _stderr2 = await run_tool(
+                cmd=[
+                    "curl", "-s", "-o", "/dev/null",
+                    "-w", "%{http_code} %{size_download}",
+                    "--connect-timeout", "3",
+                    "--max-time", "8",
+                    "-L",  # follow redirects
+                    full_url,
+                ],
+                timeout=12,
+            )
+            parts2 = stdout2.strip().split(maxsplit=1)
+            if parts2 and parts2[0].isdigit():
+                final_status = int(parts2[0])
+                final_size = int(parts2[1]) if len(parts2) > 1 and parts2[1].isdigit() else 0
+                # Return: (final_status, redirect_url, final_size, initial_status)
+                return final_status, redirect_url, final_size, initial_status
+
+        return status_code, redirect_url, size, initial_status
     except Exception as exc:
         logger.debug("Error checking %s: %s", full_url, exc)
-        return None, "", 0
+        return None, "", 0, None
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +405,7 @@ async def _check_path(  # noqa: C901
     baseline_status: int | None = None,
     baseline_redirect: str = "",
     baseline_size: int = 0,
+    baseline_initial_status: int | None = None,
 ) -> Finding | None:
     """Send a HEAD request via curl and return a Finding if the path exists.
 
@@ -396,6 +425,10 @@ async def _check_path(  # noqa: C901
         Response size from the baseline response.  Responses matching
         both the baseline status AND size (within 10%%) are filtered
         as likely identical default pages.
+    baseline_initial_status:
+        The **initial** (pre-redirect) status code from the baseline
+        request.  Critical for filtering 301 catch-all redirects where
+        the baseline followed the redirect but feroxbuster reports 301.
 
     Returns
     -------
@@ -404,19 +437,34 @@ async def _check_path(  # noqa: C901
     """
     full_url = _clean_url(f"{url}{path}")
     try:
-        status, redirect_url, size = await _head_status(url, path)
-        if status is None:
+        status, redirect_url, size, initial_status = await _head_status(url, path)
+        if status is None and initial_status is None:
             return None
-        if status == 0 or status >= 500:
+        # Use the initial (pre-redirect) status for comparison when
+        # available — this matches how feroxbuster/gobuster report status.
+        effective_status = initial_status if initial_status is not None else status
+        if effective_status is None or effective_status == 0 or effective_status >= 500:
             return None
-        if status == 404:
+        if effective_status == 404:
             return None
         # Baseline comparison: filter responses that match the catch-all /
         # wildcard default page.  Many SPAs and misconfigured servers return
         # HTTP 200 with the same HTML for *every* URL — we detect this by
         # comparing the response body size against a known-nonexistent path.
-        if baseline_status is not None and status == baseline_status:
-            if status in (301, 302, 307, 308):
+        #
+        # Check against BOTH the final baseline status AND the initial
+        # (pre-redirect) baseline status.  When a server redirects ALL
+        # requests (e.g. 301 → hostname), the baseline with -L reports
+        # 200 but feroxbuster reports 301.  Comparing against the initial
+        # status catches these false positives.
+        _matches_baseline = False
+        if baseline_status is not None and effective_status == baseline_status:
+            _matches_baseline = True
+        if not _matches_baseline and baseline_initial_status is not None and effective_status == baseline_initial_status:
+            _matches_baseline = True
+
+        if _matches_baseline:
+            if effective_status in (301, 302, 307, 308):
                 if redirect_url == baseline_redirect:
                     return None
             elif baseline_size > 0 and size > 0:
@@ -453,17 +501,20 @@ async def _check_path(  # noqa: C901
                     return None
 
         # Path exists — adjust severity
-        actual_sev = _severity_for_status(status, path)
+        # Use effective_status (initial/pre-redirect) for severity and title
+        # so findings show the actual response status, not the redirect target.
+        display_status = effective_status if effective_status is not None else status
+        actual_sev = _severity_for_status(display_status, path)
         # Use the more severe of (default, status-based) — lower rank = more severe
         if severity.rank < actual_sev.rank:
             actual_sev = severity
 
         return Finding(
             severity=actual_sev,
-            title=f"Path found: {path} (HTTP {status})",
-            description=f"{full_url} returned HTTP {status} ({size}B)",
+            title=f"Path found: {path} (HTTP {display_status})",
+            description=f"{full_url} returned HTTP {display_status} ({size}B)",
             module="web_dirfuzz",
-            evidence=f"HEAD {full_url} → {status} ({size}B)",
+            evidence=f"HEAD {full_url} → {display_status} ({size}B)",
         )
     except Exception as exc:
         logger.debug("Error checking %s: %s", full_url, exc)
@@ -597,8 +648,9 @@ async def run_web_dirfuzz(  # noqa: C901
     #    hammers the target (which could trigger WAF/rate-limiting).
     # ------------------------------------------------------------------
     baseline_size: int = 0
+    baseline_initial_status: int | None = None  # pre-redirect status for feroxbuster/gobuster comparison
     if shutil.which("curl"):
-        baseline_status, baseline_redirect, baseline_size = (
+        baseline_status, baseline_redirect, baseline_size, baseline_initial_status = (
             await _head_status(url, "/rn_404_baseline_check")
         )
 
@@ -611,7 +663,7 @@ async def run_web_dirfuzz(  # noqa: C901
             async with semaphore:
                 return await _check_path(
                     u, p, s, baseline_status, baseline_redirect,
-                    baseline_size,
+                    baseline_size, baseline_initial_status,
                 )
 
         head_tasks = [
@@ -749,16 +801,42 @@ async def run_web_dirfuzz(  # noqa: C901
                     # catch-all/wildcard response (same status + similar
                     # size).  This is a safety net even when feroxbuster
                     # auto-filters — some edge cases slip through.
+                    #
+                    # We check against BOTH baseline_status (final status
+                    # after following redirects) AND baseline_initial_status
+                    # (the pre-redirect status).  This is critical because
+                    # feroxbuster reports the pre-redirect status (e.g. 301)
+                    # while our baseline with -L may report 200.
+                    _matches_baseline = False
                     if baseline_status is not None and status == baseline_status:
                         if baseline_size > 0 and size > 0:
                             size_diff = abs(size - baseline_size) / max(baseline_size, 1)
                             if size_diff < 0.1:
-                                logger.debug(
-                                    "[web_dirfuzz] Filtering false-positive"
-                                    " dir %s (size %d ~ baseline %d)",
-                                    path, size, baseline_size,
-                                )
-                                continue
+                                _matches_baseline = True
+                        elif baseline_size == 0 and size == 0:
+                            _matches_baseline = True
+                    # Also check against initial (pre-redirect) baseline status
+                    # This catches 301 catch-all redirects where the baseline
+                    # followed the redirect to 200 but feroxbuster reports 301.
+                    if not _matches_baseline and baseline_initial_status is not None and status == baseline_initial_status:
+                        if size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1):
+                            _matches_baseline = True
+
+                    if _matches_baseline:
+                        # Allow known sensitive paths through even when they
+                        # match the baseline — they're interesting regardless.
+                        always_keep = {
+                            ".env", ".git/", ".git/HEAD",
+                            ".htpasswd", "config.php.bak",
+                            "web.config", ".htaccess",
+                        }
+                        if path.rstrip("/") not in always_keep and path not in always_keep:
+                            logger.debug(
+                                "[web_dirfuzz] Filtering false-positive"
+                                " dir %s (matches baseline %s/%s, size %d)",
+                                path, baseline_status, baseline_initial_status, size,
+                            )
+                            continue
 
                     sev = _severity_for_status(status, path)
                     stage1_findings.append(
@@ -795,17 +873,33 @@ async def run_web_dirfuzz(  # noqa: C901
 
         if rc in (0, 1) and stdout.strip():
             for status, path, size in _parse_gobuster(stdout):
-                # Baseline filtering for gobuster results too
+                # Baseline filtering for gobuster results too — check
+                # both final and initial (pre-redirect) baseline status.
+                _matches_baseline = False
                 if baseline_status is not None and status == baseline_status:
                     if baseline_size > 0 and size > 0:
                         size_diff = abs(size - baseline_size) / max(baseline_size, 1)
                         if size_diff < 0.1:
-                            logger.debug(
-                                "[web_dirfuzz] Filtering false-positive"
-                                " dir %s (gobuster, size %d ~ baseline %d)",
-                                path, size, baseline_size,
-                            )
-                            continue
+                            _matches_baseline = True
+                    elif baseline_size == 0 and size == 0:
+                        _matches_baseline = True
+                if not _matches_baseline and baseline_initial_status is not None and status == baseline_initial_status:
+                    if size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1):
+                        _matches_baseline = True
+
+                if _matches_baseline:
+                    always_keep = {
+                        ".env", ".git/", ".git/HEAD",
+                        ".htpasswd", "config.php.bak",
+                        "web.config", ".htaccess",
+                    }
+                    if path.rstrip("/") not in always_keep and path not in always_keep:
+                        logger.debug(
+                            "[web_dirfuzz] Filtering false-positive"
+                            " dir %s (gobuster, matches baseline %s/%s, size %d)",
+                            path, baseline_status, baseline_initial_status, size,
+                        )
+                        continue
 
                 sev = _severity_for_status(status, path)
                 stage1_findings.append(
@@ -864,17 +958,33 @@ async def run_web_dirfuzz(  # noqa: C901
                     clean_found_url = _clean_url(found_url)
                     path = clean_found_url.replace(_clean_url(url), "") or "/"
 
-                    # Baseline filtering for Stage 2 results too
+                    # Baseline filtering for Stage 2 — check both final
+                    # and initial (pre-redirect) baseline status.
+                    _matches_baseline = False
                     if baseline_status is not None and status == baseline_status:
                         if baseline_size > 0 and size > 0:
                             size_diff = abs(size - baseline_size) / max(baseline_size, 1)
                             if size_diff < 0.1:
-                                logger.debug(
-                                    "[web_dirfuzz] Filtering false-positive"
-                                    " dir %s (Stage 2, size %d ~ baseline %d)",
-                                    path, size, baseline_size,
-                                )
-                                continue
+                                _matches_baseline = True
+                        elif baseline_size == 0 and size == 0:
+                            _matches_baseline = True
+                    if not _matches_baseline and baseline_initial_status is not None and status == baseline_initial_status:
+                        if size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1):
+                            _matches_baseline = True
+
+                    if _matches_baseline:
+                        always_keep = {
+                            ".env", ".git/", ".git/HEAD",
+                            ".htpasswd", "config.php.bak",
+                            "web.config", ".htaccess",
+                        }
+                        if path.rstrip("/") not in always_keep and path not in always_keep:
+                            logger.debug(
+                                "[web_dirfuzz] Filtering false-positive"
+                                " dir %s (Stage 2, matches baseline %s/%s, size %d)",
+                                path, baseline_status, baseline_initial_status, size,
+                            )
+                            continue
 
                     sev = _severity_for_status(status, path)
                     findings.append(
@@ -906,17 +1016,33 @@ async def run_web_dirfuzz(  # noqa: C901
 
             if rc2 in (0, 1) and stdout2.strip():
                 for status, path, size in _parse_gobuster(stdout2):
-                    # Baseline filtering for gobuster Stage 2 results too
+                    # Baseline filtering for gobuster Stage 2 — check both
+                    # final and initial (pre-redirect) baseline status.
+                    _matches_baseline = False
                     if baseline_status is not None and status == baseline_status:
                         if baseline_size > 0 and size > 0:
                             size_diff = abs(size - baseline_size) / max(baseline_size, 1)
                             if size_diff < 0.1:
-                                logger.debug(
-                                    "[web_dirfuzz] Filtering false-positive"
-                                    " dir %s (gobuster Stage 2, size %d ~ baseline %d)",
-                                    path, size, baseline_size,
-                                )
-                                continue
+                                _matches_baseline = True
+                        elif baseline_size == 0 and size == 0:
+                            _matches_baseline = True
+                    if not _matches_baseline and baseline_initial_status is not None and status == baseline_initial_status:
+                        if size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1):
+                            _matches_baseline = True
+
+                    if _matches_baseline:
+                        always_keep = {
+                            ".env", ".git/", ".git/HEAD",
+                            ".htpasswd", "config.php.bak",
+                            "web.config", ".htaccess",
+                        }
+                        if path.rstrip("/") not in always_keep and path not in always_keep:
+                            logger.debug(
+                                "[web_dirfuzz] Filtering false-positive"
+                                " dir %s (gobuster Stage 2, matches baseline %s/%s, size %d)",
+                                path, baseline_status, baseline_initial_status, size,
+                            )
+                            continue
 
                     sev = _severity_for_status(status, path)
                     findings.append(

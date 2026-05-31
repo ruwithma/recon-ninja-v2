@@ -418,6 +418,20 @@ async def run_web_core(
     # ------------------------------------------------------------------
     if shutil.which("curl"):
         curl_out = output_dir / "curl_headers.txt"
+
+        # First try WITHOUT -L to capture redirect headers even when the
+        # redirect target is unresolvable (common on HTB where the hostname
+        # isn't in /etc/hosts yet).  This ensures we discover the hostname
+        # from the Location header before trying to follow redirects.
+        raw_redirect_headers = ""
+        rc_no_follow, stdout_no_follow, _stderr_no_follow = await run_tool(
+            cmd=["curl", "-sI", "--max-time", "10", url],
+            timeout=15,
+        )
+        if rc_no_follow == 0 and stdout_no_follow.strip():
+            raw_redirect_headers = stdout_no_follow
+
+        # Also run with -L to follow redirects and get final headers
         rc, stdout, stderr = await run_tool(
             cmd=["curl", "-sI", "-L", "--max-redirs", "5", url],
             output_file=curl_out,
@@ -427,9 +441,19 @@ async def run_web_core(
         if rc != 0 and stderr.strip():
             raw_parts.append(f"=== curl -sI -L (error) ===\n{stderr}")
 
+        # Combine headers: use the no-follow output for hostname extraction
+        # (which captures the initial redirect even if the target is
+        # unresolvable), and the followed output for server banners and
+        # security headers.
+        hostname_source = raw_redirect_headers or stdout
         if rc == 0:
             headers = _parse_curl_headers(stdout)
+        elif raw_redirect_headers:
+            headers = _parse_curl_headers(raw_redirect_headers)
+        else:
+            headers = {}
 
+        if headers:
             # Server banner
             server = headers.get("server", "")
             if server:
@@ -443,8 +467,9 @@ async def run_web_core(
                     )
                 )
 
-            # Extract hostnames from Location / Set-Cookie
-            discovered_hosts = _extract_hostnames_from_headers(stdout)
+            # Extract hostnames from Location / Set-Cookie — use the
+            # no-follow output to catch redirects to unresolvable hostnames.
+            discovered_hosts = _extract_hostnames_from_headers(hostname_source)
             target_is_ip = _is_ip_target(target)
             for host in discovered_hosts:
                 if host not in state.hostnames:
@@ -515,6 +540,57 @@ async def run_web_core(
     else:
         logger.warning("curl not found — skipping header analysis")
         raw_parts.append("=== curl === SKIPPED (not found)")
+
+    # ------------------------------------------------------------------
+    # 1.5 TLS certificate hostname extraction (HTTPS only)
+    # ------------------------------------------------------------------
+    # On HTB machines, the hostname is often ONLY in the TLS certificate
+    # CN/SAN field.  nmap sometimes misses this, and curl doesn't parse
+    # certs.  Use openssl to extract hostnames from the certificate.
+    if port in (443, 8443, 4443, 9443) or (url.startswith("https://")):
+        if shutil.which("openssl"):
+            try:
+                # Use a shell pipeline to pipe s_client output to x509
+                _openssl_rc, _openssl_stdout, _openssl_stderr = await run_tool(
+                    cmd=[
+                        "bash", "-c",
+                        (
+                            f"echo | openssl s_client -connect {target}:{port}"
+                            f" -servername {state.primary_hostname or target}"
+                            f" 2>/dev/null | openssl x509 -noout"
+                            f" -subject -ext subjectAltName 2>/dev/null"
+                        ),
+                    ],
+                    timeout=10,
+                )
+                if _openssl_stdout:
+                    # Extract CN from subject
+                    cn_match = re.search(
+                        r"CN\s*=\s*([^\s,/\n]+)", _openssl_stdout,
+                    )
+                    if cn_match:
+                        cn_hostname = cn_match.group(1).strip()
+                        # Skip wildcards and IP addresses
+                        if cn_hostname and not cn_hostname.startswith("*") and not _is_ip_target(cn_hostname):
+                            if cn_hostname not in state.hostnames:
+                                state.add_hostname(cn_hostname)
+                                logger.info(
+                                    "[web_core] Discovered hostname from TLS CN: %s",
+                                    cn_hostname,
+                                )
+
+                    # Extract SAN hostnames
+                    for san_match in re.finditer(r"DNS:([^\s,]+)", _openssl_stdout):
+                        san_hostname = san_match.group(1).strip()
+                        if san_hostname and not san_hostname.startswith("*") and not _is_ip_target(san_hostname):
+                            if san_hostname not in state.hostnames:
+                                state.add_hostname(san_hostname)
+                                logger.info(
+                                    "[web_core] Discovered hostname from TLS SAN: %s",
+                                    san_hostname,
+                                )
+            except Exception as exc:
+                logger.debug("[web_core] TLS cert hostname extraction failed: %s", exc)
 
     # ------------------------------------------------------------------
     # 2. whatweb — tech stack fingerprint
