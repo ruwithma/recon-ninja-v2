@@ -350,6 +350,29 @@ def _severity_for_status(status: int, path: str) -> Severity:
     return Severity.INFO
 
 
+def _extract_redirect_host(url: str) -> str | None:
+    """Extract the hostname from a URL for redirect comparison.
+
+    Used to detect catch-all redirects where every path redirects
+    to the same hostname (common on HTB boxes with name-based vhosts).
+
+    Parameters
+    ----------
+    url:
+        A URL string, possibly a redirect target.
+
+    Returns
+    -------
+    str | None
+        The hostname portion of the URL, or None if parsing fails.
+    """
+    try:
+        parts = urlsplit(url)
+        return parts.hostname
+    except Exception:
+        return None
+
+
 async def _head_status(url: str, path: str) -> tuple[int | None, str, int, int | None]:
     """Run a GET request (discarding body) and return status code, redirect URL, size, and initial status.
 
@@ -871,7 +894,15 @@ async def run_web_dirfuzz(  # noqa: C901
                     # This catches 301 catch-all redirects where the baseline
                     # followed the redirect to 200 but feroxbuster reports 301.
                     if not _matches_baseline and baseline_initial_status is not None and status == baseline_initial_status:
-                        if size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1):
+                        # For 301/302 redirects: if the redirect target domain
+                        # is the same as the baseline redirect, it's a catch-all.
+                        # Many HTB boxes redirect every path to the same hostname.
+                        if status in (301, 302, 307, 308) and baseline_redirect:
+                            _found_host = _extract_redirect_host(found_url)
+                            _baseline_host = _extract_redirect_host(baseline_redirect)
+                            if _found_host and _baseline_host and _found_host == _baseline_host:
+                                _matches_baseline = True
+                        if not _matches_baseline and (size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1)):
                             _matches_baseline = True
 
                     if _matches_baseline:
@@ -1021,7 +1052,13 @@ async def run_web_dirfuzz(  # noqa: C901
                         elif baseline_size == 0 and size == 0:
                             _matches_baseline = True
                     if not _matches_baseline and baseline_initial_status is not None and status == baseline_initial_status:
-                        if size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1):
+                        # For 301/302 redirects: compare redirect target hosts
+                        if status in (301, 302, 307, 308) and baseline_redirect:
+                            _found_host = _extract_redirect_host(found_url)
+                            _baseline_host = _extract_redirect_host(baseline_redirect)
+                            if _found_host and _baseline_host and _found_host == _baseline_host:
+                                _matches_baseline = True
+                        if not _matches_baseline and (size == 0 or (baseline_size > 0 and size > 0 and abs(size - baseline_size) / max(baseline_size, 1) < 0.1)):
                             _matches_baseline = True
 
                     if _matches_baseline:
