@@ -156,6 +156,23 @@ KNOWN_VULN_DB: dict[tuple[str, str], list[str]] = {
     ("ruby on rails", "3."): ["EOL"],
     ("ruby on rails", "4."): ["EOL"],
     ("ruby on rails", "5.0"): ["EOL"],
+    # Gitea
+    ("gitea", "1.21"): ["CVE-2024-32002"],
+    ("gitea", "1.22"): ["CVE-2024-32002"],
+    # Splunk
+    ("splunk", "9.2"): ["CVE-2024-36991"],
+    ("splunk", "9.1"): ["CVE-2024-36991"],
+    # Grafana
+    ("grafana", "11."): ["CVE-2024-9264"],
+    ("grafana", "10.4"): ["CVE-2024-9264"],
+    ("grafana", "9.5"): ["CVE-2024-9264"],
+    # Next.js (additional CVEs from HTB research)
+    ("next.js", "14."): ["CVE-2025-29927"],
+    ("next.js", "15."): ["CVE-2025-29927"],
+    ("next.js", "13.5"): ["CVE-2025-29927"],
+    # Roundcube
+    ("roundcube", "1.5"): ["CVE-2025-49113"],
+    ("roundcube", "1.6"): ["CVE-2025-49113"],
 }
 
 # ---------------------------------------------------------------------------
@@ -191,7 +208,9 @@ _WAPPALYZER_CATEGORY_MAP: dict[str, str] = {
     "containerization": "server",
     "api tools": "library",
     "progressive web apps": "framework",
-    "development": "framework",
+    "development": "devtool",
+    "development tools": "devtool",
+    "devtools": "devtool",
     "obfuscators": "other",
     "indentifiers": "other",
     "ssl/tls certificate authorities": "other",
@@ -257,6 +276,12 @@ COOKIE_TECH_RULES: list[dict[str, Any]] = [
     {"cookie_pattern": r"SSESS[a-f0-9]+", "name": "Drupal", "category": "cms", "confidence": "certain"},
     {"cookie_pattern": r"cfduid", "name": "Cloudflare", "category": "waf", "confidence": "certain"},
     {"cookie_pattern": r"__cf_bm", "name": "Cloudflare", "category": "waf", "confidence": "certain"},
+    # --- HTB/CTF Dev Tool Cookie Signatures (P1-B) ---
+    {"cookie_pattern": r"i_like_gitea", "name": "Gitea", "category": "devtool", "confidence": "certain"},
+    {"cookie_pattern": r"grafana_sess", "name": "Grafana", "category": "devtool", "confidence": "certain"},
+    {"cookie_pattern": r"grafana_user", "name": "Grafana", "category": "devtool", "confidence": "certain"},
+    {"cookie_pattern": r"splunkweb_csrf_token", "name": "Splunk", "category": "devtool", "confidence": "certain"},
+    {"cookie_pattern": r"session_", "name": "Jupyter Notebook", "category": "devtool", "confidence": "probable"},
 ]
 
 HTML_TECH_RULES: list[dict[str, Any]] = [
@@ -479,6 +504,45 @@ HTML_TECH_RULES: list[dict[str, Any]] = [
     # Moment.js
     {"pattern": r'src=["\'][^"\']*moment(\.min)?\.js',
      "name": "Moment.js", "category": "library", "confidence": "probable"},
+    # --- HTB/CTF Dev Tool Signatures (P1-B) ---
+    # Gitea — self-hosted Git service
+    {"pattern": r'i_like_gitea', "name": "Gitea", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'<title>[^<]*Gitea[^<]*</title>', "name": "Gitea", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/user/login[^"]*class="[^"]*gitea', "name": "Gitea", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'gitea-sonic', "name": "Gitea", "category": "devtool", "confidence": "probable"},
+    # Jupyter Notebook
+    {"pattern": r'<title>[^<]*Jupyter[^<]*</title>', "name": "Jupyter Notebook", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/tree(/|\s)', "name": "Jupyter Notebook", "category": "devtool", "confidence": "probable"},
+    {"pattern": r'/notebooks?(/|\s)', "name": "Jupyter Notebook", "category": "devtool", "confidence": "probable"},
+    {"pattern": r'jupyter-notebook', "name": "Jupyter Notebook", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/api/kernelspecs', "name": "Jupyter Notebook", "category": "devtool", "confidence": "certain"},
+    # MCP Inspector
+    {"pattern": r'MCP\s+Inspector', "name": "MCP Inspector", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/api/mcp', "name": "MCP Inspector", "category": "devtool", "confidence": "probable"},
+    # Splunk
+    {"pattern": r'<title>[^<]*Splunk[^<]*</title>', "name": "Splunk", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/en-US/account/login', "name": "Splunk", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'splunkweb', "name": "Splunk", "category": "devtool", "confidence": "certain"},
+    # Grafana
+    {"pattern": r'<title>[^<]*Grafana[^<]*</title>', "name": "Grafana", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/api/admin/settings', "name": "Grafana", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'grafana-app', "name": "Grafana", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/d/[a-zA-Z0-9-]+/', "name": "Grafana", "category": "devtool", "confidence": "probable"},
+    # Swagger/OpenAPI
+    {"pattern": r'swagger-ui', "name": "Swagger UI", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/swagger-ui\.html', "name": "Swagger UI", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/api-docs', "name": "Swagger/OpenAPI", "category": "devtool", "confidence": "probable"},
+    {"pattern": r'openapi\.json', "name": "OpenAPI", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'openapi\.yaml', "name": "OpenAPI", "category": "devtool", "confidence": "certain"},
+    # SQLPad
+    {"pattern": r'SQLPad', "name": "SQLPad", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'/api/connection', "name": "SQLPad", "category": "devtool", "confidence": "probable"},
+    # Roundcube Webmail
+    {"pattern": r'<title>[^<]*Roundcube[^<]*</title>', "name": "Roundcube", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'roundcube', "name": "Roundcube", "category": "devtool", "confidence": "probable"},
+    # Werkzeug/Flask debugger
+    {"pattern": r'Werkzeug\s+powered\s+debugger', "name": "Werkzeug Debugger", "category": "devtool", "confidence": "certain"},
+    {"pattern": r'<div class="debugger">', "name": "Werkzeug Debugger", "category": "devtool", "confidence": "certain"},
 ]
 
 
@@ -697,6 +761,10 @@ def _detect_from_whatweb(raw: str, port: int) -> list[TechInfo]:
         "CloudFlare": ("waf", "certain"),
         "Incapsula": ("waf", "certain"),
         "ModSecurity": ("waf", "certain"),
+        "Gitea": ("devtool", "certain"),
+        "Jupyter": ("devtool", "certain"),
+        "Grafana": ("devtool", "certain"),
+        "Splunk": ("devtool", "certain"),
     }
 
     for line in raw.splitlines():

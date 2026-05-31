@@ -1618,6 +1618,14 @@ class ReconEngine:
         except ImportError:
             pass
 
+        try:
+            from recon_ninja.modules.attack_playbooks import run_attack_playbooks_module
+        except ImportError:
+            run_attack_playbooks_module = None
+
+        if run_attack_playbooks_module is not None:
+            modules.append(("attack_playbooks", run_attack_playbooks_module))
+
         # Now filter: only keep modules that are relevant to detected services
         relevant = self._filter_relevant_modules(modules)
         return relevant
@@ -1731,6 +1739,13 @@ class ReconEngine:
         if has_service("ssl") or has_service("https"):
             if "ssl" in module_name_to_func:
                 relevant.append(("ssl", module_name_to_func["ssl"]))
+
+        # Attack playbooks: run when web services are present (depends on
+        # technologies detected by web/protocol modules to select the right
+        # playbook).  Added last so it runs after other modules have
+        # populated the state with detected technologies.
+        if (has_service("http") or has_web_port) and "attack_playbooks" in module_name_to_func:
+            relevant.append(("attack_playbooks", module_name_to_func["attack_playbooks"]))
 
         return relevant
 

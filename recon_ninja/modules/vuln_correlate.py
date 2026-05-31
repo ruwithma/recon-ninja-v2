@@ -1,8 +1,9 @@
 """Vulnerability correlation module for ReconNinja v2.
 
 Correlates discovered services with known vulnerabilities using
-searchsploit, nuclei, direct NVD API keyword search, and GitHub
-Security Advisories, then enriches CVE findings with severity data.
+searchsploit, nuclei, direct NVD API keyword search, GitHub
+Security Advisories, and CISA KEV, then enriches CVE findings
+with severity data.
 
 Workflow:
     1. For each ServiceInfo with product+version, query searchsploit.
@@ -11,12 +12,14 @@ Workflow:
     4. For open-source tools, query GitHub Security Advisories.
     5. Run nuclei templates against web targets (if available).
     6. Deduplicate findings (same CVE from multiple sources → one finding).
-    7. Enrich CVE severity via the NVD API.
+    7. Cross-reference CVEs against CISA KEV catalog (actively exploited).
+    8. Enrich CVE severity via the NVD API.
 
 Tools used:
     - searchsploit: local exploit database lookups
     - NVD API: direct keyword search for CVE discovery + severity enrichment
     - GitHub Advisory API: open-source vulnerability advisories
+    - CISA KEV: Known Exploited Vulnerabilities cross-reference
     - nuclei: template-based vulnerability scanning (optional)
 """
 
@@ -353,6 +356,96 @@ def _query_github_advisories(
         logger.debug("GitHub Advisory parse error for '%s': %s", keyword, exc)
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# CISA KEV (Known Exploited Vulnerabilities) cross-reference
+# ---------------------------------------------------------------------------
+
+# CISA KEV catalog URL
+_CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+# Timeout for CISA KEV download (seconds)
+_CISA_KEV_TIMEOUT = 30
+
+# Cache duration for KEV catalog (24 hours in seconds)
+_CISA_KEV_CACHE_TTL = 86400
+
+
+def _load_cisa_kev(output_dir: Path | None = None) -> set[str]:
+    """Load the CISA Known Exploited Vulnerabilities catalog.
+
+    Downloads the KEV catalog from CISA and caches it locally for 24 hours.
+    Returns a set of CVE IDs that are known to be actively exploited.
+
+    Args:
+        output_dir: Directory to cache the KEV catalog file. If None, the
+            catalog is downloaded fresh each time.
+
+    Returns:
+        Set of CVE IDs present in the CISA KEV catalog.
+    """
+    cve_set: set[str] = set()
+
+    # Check cache
+    cache_file: Path | None = None
+    if output_dir:
+        cache_file = output_dir / "cisa_kev_cache.json"
+        if cache_file.is_file():
+            import os
+            import time as _time
+            cache_age = _time.time() - cache_file.stat().st_mtime
+            if cache_age < _CISA_KEV_CACHE_TTL:
+                try:
+                    data = json.loads(cache_file.read_text(encoding="utf-8"))
+                    for vuln in data.get("vulnerabilities", []):
+                        cve_id = vuln.get("cveID", "")
+                        if cve_id:
+                            cve_set.add(cve_id)
+                    logger.debug(
+                        "Loaded %d CVEs from CISA KEV cache (%.0fh old)",
+                        len(cve_set), cache_age / 3600,
+                    )
+                    return cve_set
+                except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                    logger.debug("Failed to parse CISA KEV cache: %s", exc)
+
+    # Download fresh catalog
+    headers: dict[str, str] = {
+        "User-Agent": "ReconNinja/2.0 vuln_correlate",
+        "Accept": "application/json",
+    }
+
+    try:
+        resp = requests.get(
+            _CISA_KEV_URL,
+            headers=headers,
+            timeout=_CISA_KEV_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data: dict[str, Any] = resp.json()
+
+        for vuln in data.get("vulnerabilities", []):
+            cve_id = vuln.get("cveID", "")
+            if cve_id:
+                cve_set.add(cve_id)
+
+        logger.info("Downloaded CISA KEV catalog: %d actively exploited CVEs", len(cve_set))
+
+        # Cache the catalog
+        if cache_file:
+            try:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            except OSError as exc:
+                logger.debug("Failed to cache CISA KEV catalog: %s", exc)
+
+    except requests.exceptions.RequestException as exc:
+        logger.debug("Failed to download CISA KEV catalog: %s", exc)
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        logger.debug("Failed to parse CISA KEV catalog: %s", exc)
+
+    return cve_set
 
 
 # ---------------------------------------------------------------------------
@@ -884,6 +977,40 @@ async def run_vuln_correlate_module(
     # Deduplicate findings (same CVE from multiple sources)
     # ------------------------------------------------------------------
     findings = _deduplicate_findings(findings)
+
+    # ------------------------------------------------------------------
+    # CISA KEV cross-reference — flag actively exploited CVEs
+    # ------------------------------------------------------------------
+    cve_findings_pre_kev = [f for f in findings if f.cve]
+    if cve_findings_pre_kev:
+        logger.info("Cross-referencing %d CVE findings against CISA KEV", len(cve_findings_pre_kev))
+        kev_cves = _load_cisa_kev(vuln_output_dir)
+        if kev_cves:
+            kev_count = 0
+            for f in cve_findings_pre_kev:
+                if f.cve and f.cve in kev_cves:
+                    kev_count += 1
+                    # Upgrade severity to CRITICAL if not already — CISA KEV
+                    # means the vulnerability is ACTIVELY exploited in the wild
+                    if f.severity != Severity.CRITICAL:
+                        logger.info(
+                            "CISA KEV: %s is actively exploited — upgrading %s → CRITICAL",
+                            f.cve, f.severity.value,
+                        )
+                        f.severity = Severity.CRITICAL
+                    # Append KEV status to evidence
+                    f.evidence += " | CISA KEV: ACTIVELY EXPLOITED"
+                    # Add KEV reference to suggested commands
+                    f.suggested_commands.append(
+                        f"https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+                    )
+            if kev_count > 0:
+                logger.info(
+                    "CISA KEV: %d of %d CVEs are actively exploited",
+                    kev_count, len(cve_findings_pre_kev),
+                )
+        else:
+            logger.debug("CISA KEV catalog unavailable — skipping KEV cross-reference")
 
     # ------------------------------------------------------------------
     # NVD API enrichment for CVE findings

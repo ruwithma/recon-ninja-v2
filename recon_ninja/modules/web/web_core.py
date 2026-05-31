@@ -231,6 +231,146 @@ def _is_ip_target(target: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# JavaScript analysis — extract API endpoints and secrets from JS bundles
+# ---------------------------------------------------------------------------
+
+# Regex patterns for extracting information from JavaScript
+_JS_ENDPOINT_PATTERNS = [
+    re.compile(r'''['"`](/api/[^\s'"`]+)['"`]''', re.IGNORECASE),
+    re.compile(r'''['"`](/v\d+/[^\s'"`]+)['"`]''', re.IGNORECASE),
+    re.compile(r'''['"`](/auth/[^\s'"`]+)['"`]''', re.IGNORECASE),
+    re.compile(r'''['"`](/admin[^\s'"`]*?)['"`]''', re.IGNORECASE),
+    re.compile(r'''['"`](/upload[^\s'"`]*?)['"`]''', re.IGNORECASE),
+    re.compile(r'''['"`](/download[^\s'"`]*?)['"`]''', re.IGNORECASE),
+    re.compile(r'''['"`](/graphql)['"`]''', re.IGNORECASE),
+]
+
+_JS_SECRET_PATTERNS = [
+    ("API Key", re.compile(r'''(?:api[_-]?key|apikey|api[_-]?secret)\s*[:=]\s*['"`]([^\s'"`]{8,})['"`]''', re.IGNORECASE)),
+    ("Bearer Token", re.compile(r'''Bearer\s+[A-Za-z0-9\-._~+/]+=*''', re.IGNORECASE)),
+    ("Authorization Header", re.compile(r'''Authorization['"`]\s*:\s*['"`]([^\s'"`]{8,})['"`]''', re.IGNORECASE)),
+    ("Database Connection", re.compile(r'''(?:mongodb|postgres|mysql|redis)://[^\s'"`]{8,}''', re.IGNORECASE)),
+    ("Private Key", re.compile(r'''-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----''', re.IGNORECASE)),
+    ("AWS Key", re.compile(r'''AKIA[0-9A-Z]{16}''', re.IGNORECASE)),
+    ("JWT Token", re.compile(r'''eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}''', re.IGNORECASE)),
+]
+
+_JS_FILES_TO_CHECK = [
+    "/main.js", "/app.js", "/index.js", "/bundle.js", "/vendor.js",
+    "/static/js/main.js", "/static/js/app.js", "/js/main.js", "/js/app.js",
+    "/_next/static/chunks/main.js", "/assets/js/main.js",
+]
+
+
+async def _analyze_js(
+    url: str,
+    output_dir: Path,
+) -> list[Finding]:
+    """Fetch common JS files and extract API endpoints and secrets.
+
+    Parameters
+    ----------
+    url:
+        Base URL of the web application.
+    output_dir:
+        Directory to save JS analysis output.
+
+    Returns
+    -------
+    list[Finding]
+        Findings for discovered API endpoints and secrets.
+    """
+    findings: list[Finding] = []
+    seen_endpoints: set[str] = set()
+    js_dir = output_dir / "js_analysis"
+    js_dir.mkdir(parents=True, exist_ok=True)
+
+    for js_path in _JS_FILES_TO_CHECK:
+        full_url = f"{url}{js_path}"
+        rc, stdout, _stderr = await run_tool(
+            cmd=[
+                "curl", "-sL",
+                "--connect-timeout", "3",
+                "--max-time", "8",
+                "-k",
+                full_url,
+            ],
+            timeout=12,
+        )
+
+        if rc != 0 or not stdout or len(stdout) < 50:
+            continue
+
+        # Only analyze if it looks like JavaScript
+        if not any(indicator in stdout[:500].lower() for indicator in
+                   ["function", "var ", "const ", "let ", "import ", "export ",
+                    "window.", "document.", "=>", "async "]):
+            continue
+
+        # Save the JS content for manual review
+        safe_name = js_path.replace("/", "_").strip("_")
+        js_file = js_dir / f"{safe_name}.js"
+        try:
+            js_file.write_text(stdout[:50000], encoding="utf-8")
+        except OSError:
+            pass
+
+        # Extract API endpoints
+        for pattern in _JS_ENDPOINT_PATTERNS:
+            for match in pattern.finditer(stdout):
+                endpoint = match.group(1)
+                if endpoint not in seen_endpoints:
+                    seen_endpoints.add(endpoint)
+
+        # Extract secrets/tokens
+        for secret_name, pattern in _JS_SECRET_PATTERNS:
+            for match in pattern.finditer(stdout):
+                try:
+                    value = match.group(1) if match.lastindex else match.group(0)
+                except IndexError:
+                    value = match.group(0)
+
+                findings.append(Finding(
+                    severity=Severity.HIGH,
+                    title=f"JS Analysis: {secret_name} found in {js_path}",
+                    description=(
+                        f"Discovered a potentially sensitive {secret_name} in "
+                        f"client-side JavaScript at {full_url}. This information "
+                        f"should not be exposed in frontend code."
+                    ),
+                    module="web_core",
+                    evidence=f"File: {js_path} | Pattern: {secret_name}",
+                    suggested_commands=[
+                        f"curl -sL '{full_url}' | grep -i '{secret_name.lower().replace(' ', '.')}'  # Review full context",
+                    ],
+                ))
+
+    # Create a combined finding for all discovered endpoints
+    if seen_endpoints:
+        endpoint_list = sorted(seen_endpoints)
+        findings.append(Finding(
+            severity=Severity.MEDIUM,
+            title=f"JS Analysis: {len(endpoint_list)} API endpoints discovered",
+            description=(
+                f"Extracted {len(endpoint_list)} API endpoint references from "
+                f"client-side JavaScript files. These endpoints may reveal "
+                f"undocumented API functionality or admin-only features. "
+                f"Endpoints: {', '.join(endpoint_list[:20])}"
+            ),
+            module="web_core",
+            evidence="\n".join(endpoint_list[:50]),
+            suggested_commands=[
+                *[
+                    f"curl -sI '{url}{ep}'  # Test endpoint"
+                    for ep in endpoint_list[:5]
+                ],
+            ],
+        ))
+
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Main sub-module function
 # ---------------------------------------------------------------------------
 
@@ -569,6 +709,13 @@ async def run_web_core(
     else:
         logger.debug("gowitness not found — skipping screenshot")
         raw_parts.append("=== gowitness === SKIPPED (not found)")
+
+    # ------------------------------------------------------------------
+    # 9. JavaScript analysis — extract API endpoints and secrets
+    # ------------------------------------------------------------------
+    if not config.fast_mode:
+        js_findings = await _analyze_js(url, output_dir)
+        findings.extend(js_findings)
 
     # ------------------------------------------------------------------
     # Done
