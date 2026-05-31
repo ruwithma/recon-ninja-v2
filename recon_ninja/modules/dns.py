@@ -323,7 +323,7 @@ async def run_dns_module(
         status="done",
         findings=findings,
         raw_output=combined_output[:10000],
-        output_file=dns_dir,
+        output_file=None,
         error_message="",
     )
 

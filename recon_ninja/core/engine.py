@@ -587,6 +587,139 @@ class ReconEngine:
             )
 
     # ------------------------------------------------------------------
+    # Fallback hostname discovery
+    # ------------------------------------------------------------------
+
+    async def _fallback_hostname_discovery(self) -> None:
+        """Try reverse DNS and HTTP redirect probing when nmap found no hostnames.
+
+        On many HTB boxes, nmap -sV doesn't detect the hostname because:
+        1. The http-title script output is filtered as "invalid"
+        2. The server redirects to a hostname that isn't in /etc/hosts yet
+        3. The TLS certificate contains the hostname but nmap missed it
+
+        This method tries three fallback approaches:
+        1. Reverse DNS lookup via ``dig -x`` or ``host``
+        2. HTTP redirect probing via ``curl -sI`` on web ports
+        3. TLS certificate CN/SAN extraction via ``openssl s_client``
+        """
+        target = self.target
+        logger.info("[engine] No hostnames found — trying fallback discovery")
+
+        # 1. Reverse DNS lookup
+        if shutil.which("dig"):
+            rc, stdout, _ = await run_tool(
+                cmd=["dig", "+short", "-x", target],
+                timeout=10,
+            )
+            if rc == 0 and stdout.strip():
+                for line in stdout.strip().splitlines():
+                    hostname = line.strip().rstrip(".")
+                    if _is_valid_hostname(hostname) and hostname not in self.state.hostnames:
+                        self.state.add_hostname(hostname)
+                        logger.info(
+                            "[engine] Discovered hostname via reverse DNS: %s",
+                            hostname,
+                        )
+
+        # 2. HTTP redirect probing — curl each web port
+        web_ports_found = [
+            port for port, svc in self.state.services.items()
+            if "http" in svc.service.lower() or port in KNOWN_WEB_PORTS
+        ]
+
+        for port in web_ports_found[:3]:  # limit to first 3 web ports
+            scheme = "https" if port in (443, 8443) else "http"
+            url = f"{scheme}://{target}:{port}/"
+
+            rc, stdout, _ = await run_tool(
+                cmd=[
+                    "curl", "-sI", "-k",
+                    "--connect-timeout", "5",
+                    "--max-time", "10",
+                    url,
+                ],
+                timeout=15,
+            )
+            if rc == 0 and stdout:
+                # Extract hostname from Location header
+                for line in stdout.splitlines():
+                    if line.lower().startswith("location:"):
+                        loc = line.split(":", 1)[1].strip()
+                        match = __import__("re").search(
+                            r"https?://([^/:]+)", loc,
+                        )
+                        if match:
+                            hostname = match.group(1)
+                            if _is_valid_hostname(hostname) and hostname not in self.state.hostnames:
+                                self.state.add_hostname(hostname)
+                                logger.info(
+                                    "[engine] Discovered hostname via HTTP redirect on port %d: %s",
+                                    port, hostname,
+                                )
+                        break  # only check first Location header
+
+            # 3. TLS certificate extraction for HTTPS ports
+            if scheme == "https" and shutil.which("openssl"):
+                rc, stdout, _ = await run_tool(
+                    cmd=[
+                        "bash", "-c",
+                        f"echo | openssl s_client -connect {target}:{port} "
+                        f"-servername {self.state.primary_hostname or target} "
+                        f"2>/dev/null | openssl x509 -noout "
+                        f"-subject -ext subjectAltName 2>/dev/null",
+                    ],
+                    timeout=10,
+                )
+                if rc == 0 and stdout:
+                    import re as _re
+                    # Extract CN
+                    cn_match = _re.search(r"CN\s*=\s*([^\s,/\n]+)", stdout)
+                    if cn_match:
+                        cn = cn_match.group(1).strip()
+                        if cn and not cn.startswith("*") and _is_valid_hostname(cn):
+                            if cn not in self.state.hostnames:
+                                self.state.add_hostname(cn)
+                                logger.info(
+                                    "[engine] Discovered hostname via TLS CN on port %d: %s",
+                                    port, cn,
+                                )
+                    # Extract SAN
+                    for san_match in _re.finditer(r"DNS:([^\s,]+)", stdout):
+                        san = san_match.group(1).strip()
+                        if san and not san.startswith("*") and _is_valid_hostname(san):
+                            if san not in self.state.hostnames:
+                                self.state.add_hostname(san)
+                                logger.info(
+                                    "[engine] Discovered hostname via TLS SAN on port %d: %s",
+                                    port, san,
+                                )
+
+        # Auto-add discovered hostnames to /etc/hosts if running as root
+        if self.state.hostnames:
+            auto_add = (
+                self.config.module_toggles.get("_add_hosts", False)
+                or self.config.module_toggles.get("_htb", False)
+            )
+            if not auto_add:
+                auto_add = is_root()
+
+            from recon_ninja.utils.hosts import add_to_hosts, get_ip_for_hostname
+            for hostname in self.state.hostnames:
+                if auto_add and get_ip_for_hostname(hostname) != target:
+                    if add_to_hosts(target, hostname):
+                        logger.info(
+                            "Auto-added %s -> %s in /etc/hosts (fallback)",
+                            hostname, target,
+                        )
+                        if not self.quiet:
+                            get_console().print(
+                                f"  [bold green][+][/] Auto-added"
+                                f" [bold cyan]{hostname}[/]"
+                                f" -> {target} in /etc/hosts"
+                            )
+
+    # ------------------------------------------------------------------
     # Phase 2 — Deep Service Enumeration
     # ------------------------------------------------------------------
 
@@ -714,6 +847,16 @@ class ReconEngine:
         # Classify the box
         self.state.box_profile = self._classify_box()
         logger.info("Box profile: %s", self.state.box_profile)
+
+        # ------------------------------------------------------------------
+        # Fallback hostname discovery via reverse DNS and HTTP redirect probing.
+        # If nmap didn't find any hostnames (shows "—" in the port table),
+        # try: 1) reverse DNS lookup, 2) curl the HTTP service to extract
+        # the hostname from redirect Location headers or TLS cert CN/SAN.
+        # This is critical for HTB where the hostname is the attack path.
+        # ------------------------------------------------------------------
+        if not self.state.hostnames:
+            await self._fallback_hostname_discovery()
 
         # Probe all non-HTTP ports for hidden web services that nmap missed
         await self._discover_web_services()
