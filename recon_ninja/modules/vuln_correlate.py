@@ -969,7 +969,6 @@ async def run_vuln_correlate_module(
             status="done",
             findings=[],
             raw_output="\n\n".join(raw_outputs)[:5000],
-            output_file=vuln_output_dir,
             duration_seconds=time.monotonic() - start_time,
         )
 
@@ -1050,6 +1049,5 @@ async def run_vuln_correlate_module(
         status="done",
         findings=findings,
         raw_output="\n\n".join(raw_outputs)[:10000],
-        output_file=vuln_output_dir,
         duration_seconds=duration,
     )

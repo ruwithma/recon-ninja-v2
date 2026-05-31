@@ -318,12 +318,13 @@ class TestPhaseNames:
     """Tests for the PHASE_NAMES constant."""
 
     def test_phase_names(self) -> None:
-        """PHASE_NAMES has 8 entries (0–7)."""
-        assert len(PHASE_NAMES) == 8
-        assert set(PHASE_NAMES.keys()) == {0, 1, 2, 3, 4, 5, 6, 7}
+        """PHASE_NAMES has 9 entries (0–8)."""
+        assert len(PHASE_NAMES) == 9
+        assert set(PHASE_NAMES.keys()) == {0, 1, 2, 3, 4, 5, 6, 7, 8}
         # Verify key phase names
         assert PHASE_NAMES[0] == "Pre-flight"
         assert PHASE_NAMES[7] == "Report Generation"
+        assert PHASE_NAMES[8] == "Post-Exploitation Enumeration"
 
 
 # ===================================================================

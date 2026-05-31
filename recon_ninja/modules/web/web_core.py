@@ -424,16 +424,26 @@ async def run_web_core(
         # isn't in /etc/hosts yet).  This ensures we discover the hostname
         # from the Location header before trying to follow redirects.
         raw_redirect_headers = ""
+        _no_follow_cmd = ["curl", "-sI", "--max-time", "10"]
+        # Use -k for HTTPS targets to handle self-signed certificates
+        if url.startswith("https://"):
+            _no_follow_cmd.append("-k")
+        _no_follow_cmd.append(url)
         rc_no_follow, stdout_no_follow, _stderr_no_follow = await run_tool(
-            cmd=["curl", "-sI", "--max-time", "10", url],
+            cmd=_no_follow_cmd,
             timeout=15,
         )
         if rc_no_follow == 0 and stdout_no_follow.strip():
             raw_redirect_headers = stdout_no_follow
 
         # Also run with -L to follow redirects and get final headers
+        _follow_cmd = ["curl", "-sI", "-L", "--max-redirs", "5"]
+        # Use -k for HTTPS targets to handle self-signed certificates
+        if url.startswith("https://"):
+            _follow_cmd.append("-k")
+        _follow_cmd.append(url)
         rc, stdout, stderr = await run_tool(
-            cmd=["curl", "-sI", "-L", "--max-redirs", "5", url],
+            cmd=_follow_cmd,
             output_file=curl_out,
             timeout=config.default_timeout,
         )
@@ -701,14 +711,18 @@ async def run_web_core(
         for path in ("robots.txt", "sitemap.xml"):
             fetch_url = f"{url}/{path}"
             outfile = output_dir / path.replace(".", "_")
+            _fetch_cmd = [
+                "curl", "-sL",
+                "-w", "%{http_code}",
+                "-o", str(outfile),
+                "--max-time", str(config.default_timeout),
+            ]
+            # Use -k for HTTPS targets to handle self-signed certificates
+            if url.startswith("https://"):
+                _fetch_cmd.append("-k")
+            _fetch_cmd.append(fetch_url)
             rc, stdout, stderr = await run_tool(
-                cmd=[
-                    "curl", "-sL",
-                    "-w", "%{http_code}",
-                    "-o", str(outfile),
-                    "--max-time", str(config.default_timeout),
-                    fetch_url
-                ],
+                cmd=_fetch_cmd,
                 timeout=config.default_timeout,
             )
             if rc != 0 and stderr.strip():

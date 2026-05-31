@@ -1193,8 +1193,13 @@ async def run_web_tech(
         header_raw = cached_headers.read_text(encoding="utf-8", errors="replace")
     elif shutil.which("curl"):
         curl_out = output_dir / "curl_headers_tech.txt"
+        _tech_curl_cmd = ["curl", "-sI", "-L", "--max-redirs", "5"]
+        # Use -k for HTTPS targets to handle self-signed certificates
+        if url.startswith("https://"):
+            _tech_curl_cmd.append("-k")
+        _tech_curl_cmd.append(url)
         rc, stdout, stderr = await run_tool(
-            cmd=["curl", "-sI", "-L", "--max-redirs", "5", url],
+            cmd=_tech_curl_cmd,
             output_file=curl_out,
             timeout=config.default_timeout,
         )
@@ -1238,8 +1243,13 @@ async def run_web_tech(
         html_source = cached_html.read_text(encoding="utf-8", errors="replace")[:100000]
     elif shutil.which("curl"):
         html_out = output_dir / "page_source.html"
+        _html_curl_cmd = ["curl", "-sL", "--max-time", "15"]
+        # Use -k for HTTPS targets to handle self-signed certificates
+        if url.startswith("https://"):
+            _html_curl_cmd.append("-k")
+        _html_curl_cmd.append(url)
         rc, stdout, stderr = await run_tool(
-            cmd=["curl", "-sL", "--max-time", "15", url],
+            cmd=_html_curl_cmd,
             output_file=html_out,
             timeout=20,
         )

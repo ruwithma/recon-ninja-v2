@@ -668,8 +668,13 @@ async def run_web_devtools(
     # 1. Fetch page body via curl -sL
     # ------------------------------------------------------------------
     body_out = output_dir / "devtools_body.html"
+    body_curl_cmd = ["curl", "-sL", "--max-time", "10"]
+    # Use -k for HTTPS targets to handle self-signed certificates
+    if url.startswith("https://"):
+        body_curl_cmd.append("-k")
+    body_curl_cmd.extend(["-o", str(body_out), url])
     rc, stdout_body, stderr_body = await run_tool(
-        cmd=["curl", "-sL", "--max-time", "10", "-o", str(body_out), url],
+        cmd=body_curl_cmd,
         timeout=15,
     )
 
@@ -685,8 +690,13 @@ async def run_web_devtools(
     # ------------------------------------------------------------------
     # 2. Fetch headers via curl -sI
     # ------------------------------------------------------------------
+    headers_curl_cmd = ["curl", "-sI", "--max-time", "10"]
+    # Use -k for HTTPS targets to handle self-signed certificates
+    if url.startswith("https://"):
+        headers_curl_cmd.append("-k")
+    headers_curl_cmd.append(url)
     rc_h, headers_raw, stderr_h = await run_tool(
-        cmd=["curl", "-sI", "--max-time", "10", url],
+        cmd=headers_curl_cmd,
         timeout=15,
     )
 
@@ -714,13 +724,17 @@ async def run_web_devtools(
     _baseline_api_redirect = ""
     if shutil.which("curl"):
         try:
+            _bl_curl_cmd = [
+                "curl", "-sI", "-o", "/dev/null",
+                "-w", "%{http_code} %{redirect_url}",
+                "--max-time", "5",
+            ]
+            # Use -k for HTTPS targets to handle self-signed certificates
+            if url.startswith("https://"):
+                _bl_curl_cmd.append("-k")
+            _bl_curl_cmd.append(f"{url}/rn_devtools_baseline_check_404")
             _bl_rc, _bl_stdout, _ = await run_tool(
-                cmd=[
-                    "curl", "-sI", "-o", "/dev/null",
-                    "-w", "%{http_code} %{redirect_url}",
-                    "--max-time", "5",
-                    f"{url}/rn_devtools_baseline_check_404",
-                ],
+                cmd=_bl_curl_cmd,
                 timeout=8,
             )
             if _bl_rc == 0 and _bl_stdout.strip():
@@ -734,13 +748,17 @@ async def run_web_devtools(
         for endpoint in sig.get("api_endpoints", []):
             probe_url = f"{url}{endpoint}"
             try:
+                _probe_curl_cmd = [
+                    "curl", "-sI", "-o", "/dev/null",
+                    "-w", "%{http_code} %{redirect_url}",
+                    "--max-time", "5",
+                ]
+                # Use -k for HTTPS targets to handle self-signed certificates
+                if url.startswith("https://"):
+                    _probe_curl_cmd.append("-k")
+                _probe_curl_cmd.append(probe_url)
                 rc_probe, stdout_probe, _ = await run_tool(
-                    cmd=[
-                        "curl", "-sI", "-o", "/dev/null",
-                        "-w", "%{http_code} %{redirect_url}",
-                        "--max-time", "5",
-                        probe_url,
-                    ],
+                    cmd=_probe_curl_cmd,
                     timeout=8,
                 )
                 if rc_probe != 0:
@@ -791,13 +809,17 @@ async def run_web_devtools(
                 endpoint = api_hits[sig["name"]]
                 probe_url = f"{url}{endpoint}"
                 try:
+                    _verify_curl_cmd = [
+                        "curl", "-sI", "-o", "/dev/null",
+                        "-w", "%{http_code}",
+                        "--max-time", "5",
+                    ]
+                    # Use -k for HTTPS targets to handle self-signed certificates
+                    if url.startswith("https://"):
+                        _verify_curl_cmd.append("-k")
+                    _verify_curl_cmd.append(probe_url)
                     _verify_rc, _verify_stdout, _ = await run_tool(
-                        cmd=[
-                            "curl", "-sI", "-o", "/dev/null",
-                            "-w", "%{http_code}",
-                            "--max-time", "5",
-                            probe_url,
-                        ],
+                        cmd=_verify_curl_cmd,
                         timeout=8,
                     )
                     if _verify_rc == 0 and _verify_stdout.strip() in ("200", "401", "403"):

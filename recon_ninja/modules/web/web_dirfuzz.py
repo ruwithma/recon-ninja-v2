@@ -81,6 +81,30 @@ def _clean_url(url: str) -> str:
     return url
 
 
+def _redirect_hostname(url: str) -> str:
+    """Extract the hostname (host:port) from a redirect URL.
+
+    When a server performs catch-all 301 redirects to a hostname, each path
+    produces a different full redirect URL (e.g. ``http://host.htb/admin`` vs
+    ``http://host.htb/rn_404_baseline_check``).  Comparing full URLs would
+    never match, even though they're all the same catch-all redirect.  By
+    comparing only the host part, we correctly identify these as identical.
+
+    Returns
+    -------
+    str
+        The ``host:port`` portion (or just ``host`` for default ports), or an
+        empty string if the URL cannot be parsed.
+    """
+    try:
+        parts = urlsplit(url)
+        if parts.port:
+            return f"{parts.hostname}:{parts.port}"
+        return parts.hostname or ""
+    except Exception:
+        return ""
+
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -345,15 +369,21 @@ async def _head_status(url: str, path: str) -> tuple[int | None, str, int, int |
     from feroxbuster/gobuster, which report the pre-redirect status code.
     """
     full_url = f"{url}{path}"
+    # Use -k for HTTPS targets to handle self-signed certificates
+    # (extremely common on CTF/HTB machines accessed by IP)
+    use_insecure = url.startswith("https://")
     try:
+        curl_cmd = [
+            "curl", "-s", "-o", "/dev/null",
+            "-w", "%{http_code} %{redirect_url} %{size_download} %{http_code}",
+            "--connect-timeout", "3",
+            "--max-time", "8",
+        ]
+        if use_insecure:
+            curl_cmd.append("-k")
+        curl_cmd.append(full_url)  # NO -L: get the initial (pre-redirect) status first
         _rc, stdout, _stderr = await run_tool(
-            cmd=[
-                "curl", "-s", "-o", "/dev/null",
-                "-w", "%{http_code} %{redirect_url} %{size_download} %{http_code}",
-                "--connect-timeout", "3",
-                "--max-time", "8",
-                full_url,  # NO -L: get the initial (pre-redirect) status first
-            ],
+            cmd=curl_cmd,
             timeout=12,
         )
         parts = stdout.strip().split(maxsplit=3)
@@ -369,15 +399,17 @@ async def _head_status(url: str, path: str) -> tuple[int | None, str, int, int |
         # by re-running with -L.  The final size is needed for accurate
         # baseline comparison of catch-all pages.
         if status_code in (301, 302, 303, 307, 308) and redirect_url:
+            curl_cmd2 = [
+                "curl", "-s", "-o", "/dev/null",
+                "-w", "%{http_code} %{size_download}",
+                "--connect-timeout", "3",
+                "--max-time", "8",
+                "-k",  # Always use -k when following redirects (redirect target may use HTTPS)
+                "-L",  # follow redirects
+                full_url,
+            ]
             _rc2, stdout2, _stderr2 = await run_tool(
-                cmd=[
-                    "curl", "-s", "-o", "/dev/null",
-                    "-w", "%{http_code} %{size_download}",
-                    "--connect-timeout", "3",
-                    "--max-time", "8",
-                    "-L",  # follow redirects
-                    full_url,
-                ],
+                cmd=curl_cmd2,
                 timeout=12,
             )
             parts2 = stdout2.strip().split(maxsplit=1)
@@ -465,7 +497,21 @@ async def _check_path(  # noqa: C901
 
         if _matches_baseline:
             if effective_status in (301, 302, 307, 308):
+                # Exact redirect URL match
                 if redirect_url == baseline_redirect:
+                    return None
+                # Catch-all redirect match: compare only the hostname part.
+                # Many servers redirect ALL paths to the same hostname
+                # (e.g. 301 → http://host.htb/<path>) — the paths differ but
+                # it's the same catch-all redirect.  If both the baseline
+                # (nonexistent path) and the tested path redirect to the
+                # same host, it's a false positive.
+                if redirect_url and baseline_redirect:
+                    if _redirect_hostname(redirect_url) == _redirect_hostname(baseline_redirect):
+                        return None
+                # If both have 301 with 0 bytes and same initial status,
+                # it's a catch-all redirect regardless of the redirect target.
+                if size == 0 and baseline_size == 0 and effective_status == baseline_initial_status:
                     return None
             elif baseline_size > 0 and size > 0:
                 # Same status + similar size = same default page
@@ -706,12 +752,18 @@ async def run_web_dirfuzz(  # noqa: C901
         # Pre-flight connectivity check with response-time measurement.
         # Skip feroxbuster if target is unreachable (e.g. filtered ports
         # on HTB) and adapt parameters for slow targets.
+        _preflight_curl_cmd = [
+            "curl", "-sI", "-o", "/dev/null",
+            "-w", "%{http_code} %{time_total}",
+            "--connect-timeout", "5", "--max-time", "10",
+        ]
+        # Use -k for HTTPS targets to handle self-signed certs
+        # (common on CTF/HTB machines accessed by IP)
+        if url.startswith("https://"):
+            _preflight_curl_cmd.append("-k")
+        _preflight_curl_cmd.append(url)
         _preflight_rc, _preflight_out, _ = await run_tool(
-            cmd=[
-                "curl", "-sI", "-o", "/dev/null",
-                "-w", "%{http_code} %{time_total}",
-                "--connect-timeout", "5", "--max-time", "10", url,
-            ],
+            cmd=_preflight_curl_cmd,
             timeout=15,
         )
         preflight_parts = _preflight_out.strip().split()

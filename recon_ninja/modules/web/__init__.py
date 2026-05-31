@@ -422,25 +422,32 @@ async def _scan_port(
             _vhost_server = ""
             if shutil.which("curl"):
                 try:
+                    _vhost_curl_cmd = [
+                        "curl", "-sI", "-o", "/dev/null",
+                        "-w", "%{http_code}",
+                        "--connect-timeout", "5",
+                        "--max-time", "10",
+                    ]
+                    # Use -k for HTTPS vhosts to handle self-signed certificates
+                    if _vhost_url.startswith("https://"):
+                        _vhost_curl_cmd.append("-k")
+                    _vhost_curl_cmd.append(_vhost_url)
                     _crc, _cout, _ = await run_tool(
-                        cmd=[
-                            "curl", "-sI", "-o", "/dev/null",
-                            "-w", "%{http_code}",
-                            "--connect-timeout", "5",
-                            "--max-time", "10",
-                            _vhost_url,
-                        ],
+                        cmd=_vhost_curl_cmd,
                         timeout=15,
                     )
                     if _crc == 0 and _cout.strip():
                         # Get full headers for auth detection
+                        _vhost_headers_cmd = [
+                            "curl", "-sI",
+                            "--connect-timeout", "5",
+                            "--max-time", "10",
+                        ]
+                        if _vhost_url.startswith("https://"):
+                            _vhost_headers_cmd.append("-k")
+                        _vhost_headers_cmd.append(_vhost_url)
                         _hrc, _hout, _ = await run_tool(
-                            cmd=[
-                                "curl", "-sI",
-                                "--connect-timeout", "5",
-                                "--max-time", "10",
-                                _vhost_url,
-                            ],
+                            cmd=_vhost_headers_cmd,
                             timeout=15,
                         )
                         if _hrc == 0 and _hout.strip():
