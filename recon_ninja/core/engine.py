@@ -38,6 +38,28 @@ from recon_ninja.utils.nmap_parser import parse_nmap_xml
 logger = logging.getLogger(__name__)
 
 
+# ---------------------------------------------------------------------------
+# CTF-common ports — used to hint when key ports might have been missed
+# ---------------------------------------------------------------------------
+
+CTF_COMMON_PORTS: set[int] = {
+    6274,   # MCP Inspector
+    9001,   # portainer / web services
+    4200,   # node.js debugger
+    5000,   # Flask / dev servers
+    8000,   # common dev web
+    8080,   # alternative HTTP
+    8443,   # alternative HTTPS
+    8888,   # Jupyter / web UIs
+    3000,   # React dev / Grafana
+    15672,  # RabbitMQ management
+    7474,   # Neo4j browser
+    9090,   # Prometheus / Cockpit
+    2375,   # Docker API (unencrypted)
+    2376,   # Docker API (TLS)
+}
+
+
 def _is_valid_hostname(name: str) -> bool:
     """Check if a string looks like a valid hostname.
 
@@ -67,6 +89,7 @@ PHASE_NAMES: dict[int, str] = {
     5: "Vulnerability Correlation",
     6: "Loot Extraction",
     7: "Report Generation",
+    8: "Post-Exploitation Enumeration",
 }
 
 
@@ -158,6 +181,7 @@ class ReconEngine:
             (5, self.phase5_vuln_correlate),
             (6, self.phase6_loot),
             (7, self.phase7_report),
+            (8, self.phase8_postexploit),
         ]
 
         for phase_num, phase_func in phase_methods:
@@ -212,8 +236,10 @@ class ReconEngine:
 
         Strategy:
             * If ``rustscan`` is available on PATH, use it for fast SYN scan.
-            * Otherwise fall back to ``nmap -sS --top-ports 10000``.
+            * Otherwise fall back to ``nmap -sS``.
             * In fast mode, only scan top-1000 ports.
+            * In normal mode, scan ALL 65535 ports to catch non-standard
+              services (critical for medium+ HTB machines).
             * Optionally run a UDP scan on top ports if ``config.udp_scan``.
             * Parsed ports are stored in ``state.open_ports``.
         """
@@ -235,8 +261,11 @@ class ReconEngine:
             logger.info("Using RustScan for port discovery (path: %s)", rustscan_path)
             if not self.quiet:
                 console = get_console()
-                console.print("  [dim]Using RustScan for fast port discovery...[/]")
-            top_ports = "1000" if self.config.fast_mode else "10000"
+                scan_desc = "top-1000 ports (fast mode)" if self.config.fast_mode else "ALL 65535 ports"
+                console.print(f"  [dim]Using RustScan for port discovery ({scan_desc})...[/]")
+
+            # In fast mode: top-1000 ports; normal mode: ALL ports 1-65535
+            port_range = "1-1000" if self.config.fast_mode else "1-65535"
 
             # Dynamically calculate ulimit and batch size to prevent OS permission/resource errors
             try:
@@ -249,7 +278,7 @@ class ReconEngine:
             cmd = [
                 rustscan_path,
                 "-a", self.target,
-                "-r", f"1-{top_ports}",
+                "-r", port_range,
                 "-u", str(ulimit_val),
                 "--scripts", "none",
             ]
@@ -258,10 +287,15 @@ class ReconEngine:
                 batch_size = max(100, ulimit_val - 100)
                 cmd.extend(["-b", str(batch_size)])
 
+            # Full port scans take longer — increase timeout proportionally
+            scan_timeout = self.config.default_timeout
+            if not self.config.fast_mode:
+                scan_timeout = max(scan_timeout, 600)
+
             rc, stdout, stderr = await run_tool(
                 cmd,
                 output_file=self.output_dir / "rustscan.txt",
-                timeout=self.config.default_timeout,
+                timeout=scan_timeout,
             )
 
             if rc == 0:
@@ -283,6 +317,9 @@ class ReconEngine:
         if self.config.udp_scan:
             await self._nmap_udp_scan()
 
+        # --- CTF common port hint ---
+        self._check_ctf_common_ports()
+
         # Persist port list for other phases
         ports_file.write_text(",".join(str(p) for p in self.state.open_ports), encoding="utf-8")
         logger.info("Open ports written to %s", ports_file)
@@ -292,24 +329,39 @@ class ReconEngine:
             console.print(f"  [bold green][+][/] Found [bold]{len(self.state.open_ports)}[/] open ports: [cyan]{', '.join(str(p) for p in self.state.open_ports)}[/]")
 
     async def _nmap_fast_scan(self) -> None:
-        """Fast SYN/TCP Connect scan using nmap as fallback."""
-        top_ports = "1000" if self.config.fast_mode else "10000"
+        """Fast SYN/TCP Connect scan using nmap as fallback.
+
+        In fast mode: scans top-1000 ports.
+        In normal mode: scans ALL 65535 ports (``-p-``) to catch
+        non-standard service ports common on CTF machines.
+        """
         scan_type = "-sS" if is_root() else "-sT"
         cmd = [
             "nmap",
             "-Pn",
             scan_type,
-            "--top-ports", top_ports,
+        ]
+        if self.config.fast_mode:
+            cmd.extend(["--top-ports", "1000"])
+        else:
+            cmd.extend(["-p-"])
+        cmd.extend([
             "-T4",
             "--min-rate", "5000",
             *self.config.extra_nmap_flags,
             self.target,
-        ]
+        ])
         outfile = self.output_dir / "nmap_fast.txt"
+
+        # Full port scans take longer — increase timeout proportionally
+        scan_timeout = self.config.default_timeout
+        if not self.config.fast_mode:
+            scan_timeout = max(scan_timeout, 600)
+
         rc, stdout, stderr = await run_tool(
             cmd,
             output_file=outfile,
-            timeout=self.config.default_timeout,
+            timeout=scan_timeout,
         )
 
         if rc == 0:
@@ -343,6 +395,196 @@ class ReconEngine:
             logger.info("UDP scan found %d open/filtered ports", len(self.state.udp_ports))
         else:
             logger.warning("UDP scan failed (rc=%d): %s", rc, stderr.strip())
+
+    async def _discover_web_services(self) -> None:
+        """Probe all open ports for HTTP/HTTPS services that nmap missed.
+
+        Many web services run on non-standard ports that nmap's service
+        detection (``-sV``) fails to classify as ``http``.  This method
+        does a quick ``curl`` probe on every open port that nmap did NOT
+        identify as an HTTP service.  Valid HTTP responses (status 100-499)
+        result in a new :class:`ServiceInfo` entry for that port.
+
+        Probes run concurrently with a semaphore (limit 12) to balance
+        speed against network load.  Each probe has a 3-second connect
+        timeout and 5-second overall timeout.
+        """
+        if not self.state.open_ports:
+            return
+
+        # Build set of ports already known to be HTTP by nmap
+        http_ports_known: set[int] = set()
+        for port, svc in self.state.services.items():
+            svc_lower = svc.service.lower()
+            if any(p in svc_lower for p in ("http", "ssl/http", "https")):
+                http_ports_known.add(port)
+
+        # Ports to probe: all open ports minus those already known as HTTP
+        ports_to_probe = [p for p in self.state.open_ports if p not in http_ports_known]
+
+        if not ports_to_probe:
+            logger.debug("All open ports already identified as HTTP — no probing needed")
+            return
+
+        logger.info(
+            "Probing %d ports for HTTP services (skipping %d already-known HTTP ports): %s",
+            len(ports_to_probe),
+            len(http_ports_known),
+            ports_to_probe,
+        )
+
+        if not self.quiet:
+            console = get_console()
+            console.print(
+                f"  [dim]Probing {len(ports_to_probe)} non-HTTP ports for web services...[/]"
+            )
+
+        discovered: list[tuple[int, str, int]] = []  # (port, scheme, status_code)
+        semaphore = asyncio.Semaphore(12)
+
+        async def _probe_port(port: int, scheme: str) -> tuple[int, str, int] | None:
+            """Probe a single port for HTTP/HTTPS. Returns (port, scheme, status_code) or None."""
+            async with semaphore:
+                host = self.state.primary_hostname or self.target
+                url = f"{scheme}://{host}:{port}/"
+
+                rc, stdout, stderr = await run_tool(
+                    [
+                        "curl",
+                        "-s", "-o", "/dev/null",
+                        "-w", "%{http_code}",
+                        "--connect-timeout", "3",
+                        "--max-time", "5",
+                        "-k",  # ignore SSL errors
+                        url,
+                    ],
+                    timeout=10,
+                )
+
+                if rc == 0 and stdout.strip():
+                    try:
+                        status_code = int(stdout.strip())
+                    except ValueError:
+                        return None
+
+                    # Valid HTTP response: 1xx-4xx (even 404 means HTTP is there)
+                    if 100 <= status_code < 500:
+                        logger.info(
+                            "HTTP probe hit on port %d (%s) — status %d",
+                            port, scheme, status_code,
+                        )
+                        return (port, scheme, status_code)
+
+                return None
+
+        # Probe each port with both HTTP and HTTPS concurrently
+        tasks = []
+        for port in ports_to_probe:
+            tasks.append(asyncio.create_task(_probe_port(port, "http")))
+            tasks.append(asyncio.create_task(_probe_port(port, "https")))
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, Exception):
+                logger.debug("HTTP probe exception: %s", result)
+                continue
+            if result is not None:
+                discovered.append(result)
+
+        # Create ServiceInfo entries for discovered web services
+        # Prefer HTTPS over HTTP if both respond, but record whichever we found.
+        # Group by port to handle both-schemes case.
+        port_schemes: dict[int, list[tuple[str, int]]] = {}
+        for port, scheme, status_code in discovered:
+            port_schemes.setdefault(port, []).append((scheme, status_code))
+
+        new_http_ports: list[int] = []
+        for port, scheme_list in port_schemes.items():
+            # Pick the best scheme: prefer HTTPS if available, else HTTP
+            https_entries = [s for s, c in scheme_list if s == "https"]
+            if https_entries:
+                best_scheme = "https"
+                best_status = [c for s, c in scheme_list if s == "https"][0]
+            else:
+                best_scheme = "http"
+                best_status = [c for s, c in scheme_list if s == "http"][0]
+
+            # Create a ServiceInfo for this port as HTTP service
+            service_name = "https" if best_scheme == "https" else "http"
+            svc_info = ServiceInfo(
+                port=port,
+                proto="tcp",
+                state="open",
+                service=service_name,
+                product="",
+                version="",
+                extra_info=f"HTTP probe: status {best_status}",
+            )
+            self.state.services[port] = svc_info
+            new_http_ports.append(port)
+            logger.info(
+                "Discovered %s service on port %d (status %d) via HTTP probe",
+                service_name, port, best_status,
+            )
+
+        if new_http_ports:
+            logger.info(
+                "HTTP probe discovered %d new web services on ports: %s",
+                len(new_http_ports),
+                sorted(new_http_ports),
+            )
+            if not self.quiet:
+                console = get_console()
+                for port in sorted(new_http_ports):
+                    svc = self.state.services[port]
+                    scheme = "https" if svc.service == "https" else "http"
+                    host = self.state.primary_hostname or self.target
+                    console.print(
+                        f"  [bold green][+][/] Discovered [bold]{svc.service}[/] service on "
+                        f"port [cyan]{port}[/] → {scheme}://{host}:{port}/"
+                    )
+
+    def _check_ctf_common_ports(self) -> None:
+        """Check if CTF-common ports are missing from open ports and hint.
+
+        RustScan can sometimes miss ports on slow or rate-limited networks.
+        This method warns the user about potentially missed CTF-important
+        ports so they can manually verify.
+        """
+        open_set = set(self.state.open_ports)
+        missing = sorted(CTF_COMMON_PORTS - open_set)
+
+        if not missing:
+            return
+
+        # Only hint if more than half of CTF-common ports are missing —
+        # if just one or two are absent it's normal and not worth nagging.
+        # But always hint for the less-common ports (6274, 4200, 15672,
+        # 7474, 2375, 2376) since those are frequently the attack path.
+        critical_missing = {6274, 4200, 15672, 7474, 2375, 2376} - open_set
+        if not critical_missing and len(missing) < len(CTF_COMMON_PORTS) // 2:
+            return
+
+        logger.info(
+            "CTF-common ports not found in scan results: %s  "
+            "(RustScan can miss ports on slow networks — "
+            "consider manual verification with: nmap -p %s -Pn %s)",
+            missing,
+            ",".join(str(p) for p in missing),
+            self.target,
+        )
+
+        if not self.quiet:
+            console = get_console()
+            console.print(
+                f"  [bold yellow][!][/] CTF-common ports not detected: "
+                f"[yellow]{', '.join(str(p) for p in missing)}[/]"
+            )
+            console.print(
+                f"  [dim]  Hint: RustScan can miss ports on slow networks. "
+                f"Verify manually: nmap -p {','.join(str(p) for p in missing)} -Pn {self.target}[/]"
+            )
 
     # ------------------------------------------------------------------
     # Phase 2 — Deep Service Enumeration
@@ -472,6 +714,9 @@ class ReconEngine:
         # Classify the box
         self.state.box_profile = self._classify_box()
         logger.info("Box profile: %s", self.state.box_profile)
+
+        # Probe all non-HTTP ports for hidden web services that nmap missed
+        await self._discover_web_services()
 
         if not self.quiet:
             display_port_table(self.state.services)
@@ -1100,6 +1345,158 @@ class ReconEngine:
             encoding="utf-8",
         )
         logger.info("State checkpoint → %s", state_file)
+
+    # ------------------------------------------------------------------
+    # Phase 8 — Post-Exploitation Enumeration
+    # ------------------------------------------------------------------
+
+    async def phase8_postexploit(self) -> None:
+        """Run post-exploitation enumeration via SSH on the target.
+
+        This phase is disabled by default and must be explicitly enabled
+        via the ``--post-exploit`` CLI flag.  It requires SSH credentials
+        (``--ssh-user`` + ``--ssh-key`` or ``--ssh-pass``).
+
+        The phase runs the :func:`run_postexploit_module` which executes
+        internal enumeration commands on the compromised host to discover
+        privilege escalation vectors, internal services, leaked
+        credentials, and other post-exploitation intelligence.
+        """
+        # Check if post-exploitation is enabled
+        if not self.config.module_toggles.get("post_exploit", False):
+            logger.info("Post-exploitation phase disabled (use --post-exploit to enable)")
+            return
+
+        # Validate that SSH credentials are provided
+        ssh_user = self.config.module_toggles.get("_ssh_user", "")
+        ssh_key = self.config.module_toggles.get("_ssh_key", "")
+        ssh_pass = self.config.module_toggles.get("_ssh_pass", "")
+
+        if not ssh_user:
+            logger.warning(
+                "Post-exploitation enabled but no SSH user specified "
+                "(--ssh-user required). Skipping phase."
+            )
+            if not self.quiet:
+                console = get_console()
+                console.print(
+                    "  [bold yellow][!][/] [yellow]Post-exploitation enabled but "
+                    "[bold]--ssh-user[/] not specified — skipping.[/]"
+                )
+            return
+
+        if not ssh_key and not ssh_pass:
+            logger.warning(
+                "Post-exploitation enabled but no SSH credentials specified "
+                "(--ssh-key or --ssh-pass required). Skipping phase."
+            )
+            if not self.quiet:
+                console = get_console()
+                console.print(
+                    "  [bold yellow][!][/] [yellow]Post-exploitation enabled but "
+                    "[bold]--ssh-key[/] or [bold]--ssh-pass[/] not specified — skipping.[/]"
+                )
+            return
+
+        if not self.quiet:
+            console = get_console()
+            cred_type = "key" if ssh_key else "password"
+            console.print(
+                f"  [dim]Running post-exploitation enumeration via SSH "
+                f"({ssh_user}@{self.target}, auth={cred_type})...[/]"
+            )
+
+        # Import and run the post-exploitation module
+        try:
+            from recon_ninja.modules.postexploit import run_postexploit_module
+        except ImportError as exc:
+            logger.error("Failed to import post-exploitation module: %s", exc)
+            if not self.quiet:
+                console = get_console()
+                console.print(
+                    f"  [bold red][x][/] Failed to import post-exploitation module: {exc}"
+                )
+            return
+
+        t0 = time.monotonic()
+        try:
+            result = await run_postexploit_module(
+                target=self.target,
+                state=self.state,
+                config=self.config,
+                output_dir=self.output_dir,
+            )
+        except Exception as exc:
+            logger.exception("Post-exploitation module failed: %s", exc)
+            result = ModuleResult(
+                module_name="post_exploit",
+                status="error",
+                error_message=str(exc),
+                duration_seconds=time.monotonic() - t0,
+            )
+
+        # Normalize None result
+        if result is None:
+            result = ModuleResult(
+                module_name="post_exploit",
+                status="skipped",
+                error_message="Module returned None",
+            )
+
+        result.duration_seconds = time.monotonic() - t0
+
+        # Record the result
+        self.state.module_results.append(result)
+        self.state.completed_modules.append(result.module_name)
+
+        for finding in result.findings:
+            self.state.add_finding(finding)
+
+        # Display result status
+        if not self.quiet:
+            console = get_console()
+            if result.status == "done":
+                console.print(
+                    f"  [bold green][+][/] Post-exploitation enumeration complete "
+                    f"[dim]({result.duration_seconds:.1f}s, {len(result.findings)} findings)[/]"
+                )
+            elif result.status == "skipped":
+                console.print(
+                    f"  [yellow][-][/] Post-exploitation skipped [dim]— {result.error_message[:80]}[/]"
+                )
+            elif result.status == "error":
+                console.print(
+                    f"  [bold red][x][/] Post-exploitation failed [dim]— {result.error_message[:80]}[/]"
+                )
+
+            # Display critical/high findings prominently
+            critical_findings = [
+                f for f in result.findings
+                if f.severity in (Severity.CRITICAL, Severity.HIGH)
+            ]
+            if critical_findings:
+                console.print()
+                console.print(
+                    "  [bold red][!][/] [bold]Critical/High Post-Exploitation Findings:[/]"
+                )
+                for f in critical_findings:
+                    style = f.severity.rich_style
+                    console.print(
+                        f"    [{style}]{f.severity.icon}[/{style}] "
+                        f"{f.title}"
+                    )
+
+        # Show findings summary if we have any
+        if not self.quiet and result.findings:
+            from recon_ninja.core.display import display_findings_panel
+            display_findings_panel(result.findings)
+
+        logger.info(
+            "Phase 8 complete: status=%s, %d findings, %.1fs",
+            result.status,
+            len(result.findings),
+            result.duration_seconds,
+        )
 
     # ------------------------------------------------------------------
     # Module determination

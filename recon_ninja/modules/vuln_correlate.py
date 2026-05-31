@@ -1,20 +1,23 @@
 """Vulnerability correlation module for ReconNinja v2.
 
 Correlates discovered services with known vulnerabilities using
-searchsploit and nuclei, and enriches CVE findings with severity
-data from the NVD API.
+searchsploit, nuclei, direct NVD API keyword search, and GitHub
+Security Advisories, then enriches CVE findings with severity data.
 
 Workflow:
     1. For each ServiceInfo with product+version, query searchsploit.
     2. Broader searchsploit search if specific query returns nothing.
-    3. Run nuclei templates against web targets (if available).
-    4. Deduplicate findings (same CVE from multiple sources → one finding).
-    5. Enrich CVE severity via the NVD API.
+    3. For each detected tech with version, query NVD API keyword search.
+    4. For open-source tools, query GitHub Security Advisories.
+    5. Run nuclei templates against web targets (if available).
+    6. Deduplicate findings (same CVE from multiple sources → one finding).
+    7. Enrich CVE severity via the NVD API.
 
 Tools used:
     - searchsploit: local exploit database lookups
+    - NVD API: direct keyword search for CVE discovery + severity enrichment
+    - GitHub Advisory API: open-source vulnerability advisories
     - nuclei: template-based vulnerability scanning (optional)
-    - NVD API: CVE severity enrichment
 """
 
 from __future__ import annotations
@@ -28,6 +31,10 @@ from pathlib import Path
 from typing import Any
 
 import requests
+
+# Small delay between NVD API requests to respect rate limits
+_NVD_REQUEST_DELAY = 0.6  # seconds
+_GITHUB_REQUEST_DELAY = 0.3  # seconds
 
 from recon_ninja.core.models import (
     Finding,
@@ -162,6 +169,190 @@ def _lookup_nvd_severity(cve_id: str, api_key: str | None = None) -> Severity | 
         logger.debug("NVD parse error for %s: %s", cve_id, exc)
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# NVD API keyword search (proactive CVE discovery)
+# ---------------------------------------------------------------------------
+
+
+def _query_nvd_keyword(
+    product: str,
+    version: str,
+    api_key: str | None = None,
+) -> list[dict[str, Any]]:
+    """Query the NVD API directly for CVEs matching *product* + *version*.
+
+    Unlike :func:`_lookup_nvd_severity` which enriches a known CVE ID,
+    this function performs a **keyword search** to discover CVEs that
+    may not have been found by searchsploit or nuclei.
+
+    Args:
+        product: Product name (e.g. ``Apache``, ``OpenSSH``).
+        version: Version string (e.g. ``2.4.52``).
+        api_key: Optional NVD API key for higher rate limits.
+
+    Returns:
+        List of dicts with ``cve_id``, ``cvss_score``, ``severity``,
+        ``description`` keys.  Empty list on failure.
+    """
+    results: list[dict[str, Any]] = []
+    keyword = f"{product} {version}".strip()
+    if not keyword:
+        return results
+
+    params: dict[str, str] = {
+        "keywordSearch": keyword,
+        "resultsPerPage": "5",
+    }
+    headers: dict[str, str] = {"User-Agent": "ReconNinja/2.0 vuln_correlate"}
+
+    if api_key:
+        headers["apiKey"] = api_key
+
+    try:
+        resp = requests.get(
+            _NVD_API_URL,
+            params=params,
+            headers=headers,
+            timeout=_NVD_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data: dict[str, Any] = resp.json()
+
+        for vuln in data.get("vulnerabilities", []):
+            cve_item = vuln.get("cve", {})
+            cve_id = cve_item.get("id", "")
+
+            # Extract description (prefer English)
+            descriptions = cve_item.get("descriptions", [])
+            description = ""
+            for desc in descriptions:
+                if desc.get("lang") == "en":
+                    description = desc.get("value", "")
+                    break
+            if not description and descriptions:
+                description = descriptions[0].get("value", "")
+
+            # Extract CVSS score
+            metrics = cve_item.get("metrics", {})
+            cvss_score: float = 0.0
+            cvss_v3 = metrics.get("cvssMetricV31", []) or metrics.get("cvssMetricV30", [])
+            if cvss_v3:
+                cvss_data = cvss_v3[0].get("cvssData", {})
+                base_score = cvss_data.get("baseScore")
+                if base_score is not None:
+                    cvss_score = float(base_score)
+            else:
+                cvss_v2 = metrics.get("cvssMetricV2", [])
+                if cvss_v2:
+                    cvss_data = cvss_v2[0].get("cvssData", {})
+                    base_score = cvss_data.get("baseScore")
+                    if base_score is not None:
+                        cvss_score = float(base_score)
+
+            severity = _severity_from_cvss(cvss_score) if cvss_score > 0 else Severity.INFO
+
+            results.append({
+                "cve_id": cve_id,
+                "cvss_score": cvss_score,
+                "severity": severity,
+                "description": description[:500] if description else "",
+            })
+
+    except requests.exceptions.RequestException as exc:
+        logger.debug("NVD keyword search failed for '%s': %s", keyword, exc)
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.debug("NVD keyword parse error for '%s': %s", keyword, exc)
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# GitHub Advisory search
+# ---------------------------------------------------------------------------
+
+# GitHub Advisory API endpoint
+_GH_ADVISORY_URL = "https://api.github.com/advisories"
+
+# Timeout for GitHub API requests (seconds)
+_GH_TIMEOUT = 12
+
+
+def _query_github_advisories(
+    product: str,
+    version: str = "",
+    ecosystem: str = "",
+) -> list[dict[str, Any]]:
+    """Search GitHub Security Advisories for vulnerabilities in *product*.
+
+    Queries the GitHub Advisory API to find published security
+    advisories affecting the given product.  This is especially
+    useful for open-source libraries and frameworks that may have
+    GitHub-specific advisories not yet in NVD.
+
+    Args:
+        product: Product / library name (e.g. ``express``, ``django``).
+        version: Optional version string for filtering.
+        ecosystem: Optional ecosystem filter (e.g. ``pip``, ``npm``,
+            ``maven``, ``rubygems``, ``nuget``).
+
+    Returns:
+        List of dicts with ``ghsa_id``, ``cve_id``, ``severity``,
+        ``summary`` keys.  Empty list on failure.
+    """
+    results: list[dict[str, Any]] = []
+    keyword = f"{product} {version}".strip() if version else product
+    if not keyword:
+        return results
+
+    params: dict[str, str] = {"keyword": keyword}
+    if ecosystem:
+        params["ecosystem"] = ecosystem
+
+    headers: dict[str, str] = {
+        "User-Agent": "ReconNinja/2.0 vuln_correlate",
+        "Accept": "application/vnd.github+json",
+    }
+
+    try:
+        resp = requests.get(
+            _GH_ADVISORY_URL,
+            params=params,
+            headers=headers,
+            timeout=_GH_TIMEOUT,
+        )
+        resp.raise_for_status()
+        advisories: list[dict[str, Any]] = resp.json()
+
+        for adv in advisories[:10]:
+            ghsa_id = adv.get("ghsa_id", "")
+            cve_id = adv.get("cve_id", "")
+            summary = adv.get("summary", "")
+
+            # Extract severity
+            severity_str = adv.get("severity", "LOW").upper()
+            severity_map: dict[str, Severity] = {
+                "CRITICAL": Severity.CRITICAL,
+                "HIGH": Severity.HIGH,
+                "MEDIUM": Severity.MEDIUM,
+                "LOW": Severity.LOW,
+            }
+            severity = severity_map.get(severity_str, Severity.LOW)
+
+            results.append({
+                "ghsa_id": ghsa_id,
+                "cve_id": cve_id,
+                "severity": severity,
+                "summary": summary[:500] if summary else "",
+            })
+
+    except requests.exceptions.RequestException as exc:
+        logger.debug("GitHub Advisory search failed for '%s': %s", keyword, exc)
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.debug("GitHub Advisory parse error for '%s': %s", keyword, exc)
+
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +699,133 @@ async def run_vuln_correlate_module(
         logger.info("searchsploit not available — skipping exploit search")
 
     # ------------------------------------------------------------------
+    # NVD API keyword search + GitHub Advisory search
+    # ------------------------------------------------------------------
+    # For each detected tech with a version, query NVD and GitHub
+    # in addition to searchsploit.  This catches CVEs that searchsploit
+    # may not have indexed yet.
+    # ------------------------------------------------------------------
+    nvd_api_key: str | None = None
+    api_keys = getattr(config, "api_keys", None)
+    if api_keys and hasattr(api_keys, "nvd") and api_keys.nvd:
+        nvd_api_key = api_keys.nvd
+
+    # Collect techs from state (both from services and detected_techs)
+    tech_queries: list[tuple[str, str, int]] = []  # (product, version, port)
+    seen_tech_keys: set[str] = set()
+
+    # From services with product+version
+    for svc in versioned_services:
+        key = f"{svc.product.strip().lower()}:{svc.version.strip().lower()}"
+        if key not in seen_tech_keys:
+            seen_tech_keys.add(key)
+            tech_queries.append((svc.product.strip(), svc.version.strip(), svc.port))
+
+    # From detected technologies
+    for tech in state.detected_techs:
+        if tech.version:
+            key = f"{tech.name.strip().lower()}:{tech.version.strip().lower()}"
+            if key not in seen_tech_keys:
+                seen_tech_keys.add(key)
+                tech_queries.append((tech.name.strip(), tech.version.strip(), tech.port))
+
+    if tech_queries:
+        logger.info(
+            "Querying NVD keyword search + GitHub Advisories for %d products",
+            len(tech_queries),
+        )
+        seen_cve_ids: set[str] = {f.cve for f in findings if f.cve}
+
+        for product, version, port in tech_queries:
+            # --- NVD keyword search ---
+            nvd_results = _query_nvd_keyword(product, version, api_key=nvd_api_key)
+            for cve_data in nvd_results:
+                cve_id = cve_data["cve_id"]
+                if cve_id in seen_cve_ids:
+                    continue
+                seen_cve_ids.add(cve_id)
+
+                cvss_score = cve_data["cvss_score"]
+                severity = cve_data["severity"]
+                description = cve_data["description"]
+
+                findings.append(
+                    Finding(
+                        severity=severity,
+                        title=f"[Port {port}] NVD: {product} {version} — {cve_id} (CVSS {cvss_score})",
+                        description=description or f"NVD reports {cve_id} affecting {product} {version}",
+                        module=MODULE_NAME,
+                        evidence=f"Source: NVD API keyword search | CVSS: {cvss_score} | Severity: {severity.value}",
+                        cve=cve_id,
+                        suggested_commands=[
+                            f"searchsploit {cve_id}",
+                            f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                        ],
+                    )
+                )
+
+            # Rate-limit between NVD requests
+            time.sleep(_NVD_REQUEST_DELAY)
+
+            # --- GitHub Advisory search ---
+            # Only query for open-source tools (skip OS-level products)
+            _oss_indicators = (
+                "js", "py", "rb", "gem", "npm", "node", "django", "flask",
+                "express", "react", "angular", "spring", "rails", "laravel",
+                "wordpress", "drupal", "joomla", "magento", "composer",
+                "pip", "maven", "nuget", "rubygems", "pypi", "npmjs",
+                "library", "framework", "plugin", "package",
+            )
+            product_lower = product.lower()
+            is_oss = any(ind in product_lower for ind in _oss_indicators)
+
+            # Also check tech category for framework/library
+            for tech in state.detected_techs:
+                if tech.name.strip().lower() == product_lower:
+                    if tech.category in ("framework", "library", "cms", "language"):
+                        is_oss = True
+                    break
+
+            if is_oss:
+                # Determine ecosystem from category
+                ecosystem = ""
+                for tech in state.detected_techs:
+                    if tech.name.strip().lower() == product_lower:
+                        cat_to_eco: dict[str, str] = {
+                            "framework": "pip" if "python" in tech.name.lower() or "django" in tech.name.lower() or "flask" in tech.name.lower() else "npm",
+                            "library": "pip",
+                            "language": "pip",
+                            "cms": "npm" if "wordpress" in tech.name.lower() or "drupal" in tech.name.lower() else "pip",
+                        }
+                        ecosystem = cat_to_eco.get(tech.category, "")
+                        break
+
+                gh_results = _query_github_advisories(product, version, ecosystem=ecosystem)
+                for adv in gh_results:
+                    cve_id = adv["cve_id"] or adv["ghsa_id"]
+                    if cve_id in seen_cve_ids:
+                        continue
+                    seen_cve_ids.add(cve_id)
+
+                    findings.append(
+                        Finding(
+                            severity=adv["severity"],
+                            title=f"[Port {port}] GitHub Advisory: {product} {version} — {adv['ghsa_id']}",
+                            description=adv["summary"] or f"GitHub Advisory {adv['ghsa_id']} affecting {product} {version}",
+                            module=MODULE_NAME,
+                            evidence=f"Source: GitHub Advisory API | GHSA: {adv['ghsa_id']} | CVE: {adv['cve_id'] or 'N/A'} | Severity: {adv['severity'].value}",
+                            cve=adv["cve_id"] or adv["ghsa_id"],
+                            suggested_commands=[
+                                f"https://github.com/advisories/{adv['ghsa_id']}",
+                                f"searchsploit {adv['cve_id']}" if adv["cve_id"] else "",
+                            ],
+                        )
+                    )
+
+                # Rate-limit between GitHub requests
+                time.sleep(_GITHUB_REQUEST_DELAY)
+
+    # ------------------------------------------------------------------
     # nuclei scan against web targets
     # ------------------------------------------------------------------
     web_targets = _web_targets(state)
@@ -570,11 +888,6 @@ async def run_vuln_correlate_module(
     # ------------------------------------------------------------------
     # NVD API enrichment for CVE findings
     # ------------------------------------------------------------------
-    nvd_api_key: str | None = None
-    api_keys = getattr(config, "api_keys", None)
-    if api_keys and hasattr(api_keys, "nvd") and api_keys.nvd:
-        nvd_api_key = api_keys.nvd
-
     cve_findings = [f for f in findings if f.cve]
     if cve_findings:
         logger.info("Enriching %d CVE findings via NVD API", len(cve_findings))

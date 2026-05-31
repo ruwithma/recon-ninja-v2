@@ -4,7 +4,7 @@ This is the entry point imported by :mod:`recon_ninja.core.engine`.  It
 iterates over every HTTP/HTTPS port discovered in Phase 2, constructs
 the appropriate URL, and then runs the sub-modules:
 
-    web_core  →  web_tech  →  web_dirfuzz
+    web_core  →  web_devtools  →  web_tech  →  web_dirfuzz
 
 **CTF-first design**: Only fast, actionable modules are run — directory
 fuzzing, vhost enumeration, tech detection, and quick exploit lookup.
@@ -34,6 +34,7 @@ from recon_ninja.core.models import (
     Severity,
 )
 from recon_ninja.modules.web.web_core import run_web_core
+from recon_ninja.modules.web.web_devtools import run_web_devtools
 from recon_ninja.modules.web.web_tech import run_web_tech
 from recon_ninja.modules.web.web_dirfuzz import run_web_dirfuzz
 from recon_ninja.core.utils import module_guard
@@ -194,6 +195,25 @@ async def _scan_port(
 
     # Print core findings immediately
     _print_fast_findings(core_result.findings, port, "fingerprint")
+
+    # Step 1.5 — Dev tool detection (CRITICAL for CTF — catches MCP Inspector,
+    # Jupyter, Swagger, phpMyAdmin, Jenkins, etc.)
+    logger.info("[web:%d] Running web_devtools …", port)
+    console.print(f"    [dim]▸[/] Checking for exposed dev tools on port {port}…")
+    devtools_result = await run_web_devtools(target, port, url, state, config, port_dir)
+    results.append(devtools_result)
+
+    # Print dev tool findings IMMEDIATELY — these are CRITICAL for CTF!
+    devtool_findings = [
+        f for f in devtools_result.findings
+        if f.title.startswith("Dev Tool Exposed:") or "MCP Inspector" in f.title
+    ]
+    if devtool_findings:
+        for f in devtool_findings:
+            # The web_devtools module already prints prominent display,
+            # but we also add findings to state for the final report
+            state.add_finding(f)
+    _print_fast_findings(devtools_result.findings, port, "devtools")
 
     # Step 2 — Deep technology detection (needs headers from web_core)
     logger.info("[web:%d] Running web_tech …", port)

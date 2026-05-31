@@ -475,6 +475,11 @@ def scan_cmd(
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Print raw tool output"),
     quiet: bool = typer.Option(False, "-q", "--quiet", help="Final summary only"),
     proxy: Optional[str] = typer.Option(None, "--proxy", help="HTTP proxy URL"),
+    # Post-exploitation
+    post_exploit: bool = typer.Option(False, "--post-exploit", help="Enable post-exploitation phase (Phase 8)"),
+    ssh_user: Optional[str] = typer.Option(None, "--ssh-user", help="SSH username for post-exploitation"),
+    ssh_key: Optional[Path] = typer.Option(None, "--ssh-key", help="Path to SSH private key for post-exploitation"),
+    ssh_pass: Optional[str] = typer.Option(None, "--ssh-pass", help="SSH password for post-exploitation"),
     version: bool = typer.Option(False, "--version", help="Show version"),
 ) -> None:
     """Run a reconnaissance scan against a target.
@@ -614,6 +619,16 @@ def scan_cmd(
         recon_config.module_toggles["_proxy"] = proxy  # type: ignore[assignment]
     recon_config.module_toggles["_verbose"] = verbose
     recon_config.module_toggles["_quiet"] = quiet
+
+    # --- Post-exploitation flags -------------------------------------------
+    if post_exploit:
+        recon_config.module_toggles["post_exploit"] = True
+    if ssh_user:
+        recon_config.module_toggles["_ssh_user"] = ssh_user  # type: ignore[assignment]
+    if ssh_key:
+        recon_config.module_toggles["_ssh_key"] = str(ssh_key)  # type: ignore[assignment]
+    if ssh_pass:
+        recon_config.module_toggles["_ssh_pass"] = ssh_pass  # type: ignore[assignment]
 
     # 3h. Display banner + pre-flight checklist
     if not quiet:

@@ -16,6 +16,9 @@ KNOWN_WEB_PORTS: set[int] = {
     80, 443, 8080, 8443,  # standard
     3000, 3001, 4000, 5000, 8000, 8001, 8081, 8082, 8088,  # dev/app servers
     8888, 9000, 9090, 4443,  # other common web ports
+    6274, 9001, 4200, 5678,  # MCP Inspector, portainer, nodejs-debug, etc.
+    15672, 27017, 7474,  # RabbitMQ mgmt, MongoDB web, Neo4j browser
+    2375, 2376, 3128,  # Docker API, Docker TLS, Squid proxy
 }
 
 # Pre-compiled patterns for cross-module dedup in ScanState.add_finding
