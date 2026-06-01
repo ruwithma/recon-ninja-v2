@@ -158,9 +158,9 @@ def parse_nmap_xml(
             services[port_id] = info
 
         # Also register any http-title hostnames that weren't the primary
-        for hname in http_title_hostnames:
-            if hname not in hostnames:
-                hostnames.append(hname)
+        for title_hname in http_title_hostnames:
+            if title_hname not in hostnames:
+                hostnames.append(title_hname)
 
     return services, hostnames
 

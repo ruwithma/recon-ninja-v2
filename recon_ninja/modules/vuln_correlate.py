@@ -423,9 +423,9 @@ def _load_cisa_kev(output_dir: Path | None = None) -> set[str]:
             timeout=_CISA_KEV_TIMEOUT,
         )
         resp.raise_for_status()
-        data: dict[str, Any] = resp.json()
+        kev_data: dict[str, Any] = resp.json()
 
-        for vuln in data.get("vulnerabilities", []):
+        for vuln in kev_data.get("vulnerabilities", []):
             cve_id = vuln.get("cveID", "")
             if cve_id:
                 cve_set.add(cve_id)
@@ -436,7 +436,7 @@ def _load_cisa_kev(output_dir: Path | None = None) -> set[str]:
         if cache_file:
             try:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                cache_file.write_text(json.dumps(kev_data, indent=2), encoding="utf-8")
             except OSError as exc:
                 logger.debug("Failed to cache CISA KEV catalog: %s", exc)
 

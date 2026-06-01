@@ -94,6 +94,10 @@ app = typer.Typer(
 )
 
 
+console = Console()
+err_console = Console(stderr=True)
+
+
 @app.callback(invoke_without_command=True)
 def _main(
     ctx: typer.Context,
@@ -103,9 +107,6 @@ def _main(
     if version:
         console.print(f"reconninja v{__version__}")
         raise typer.Exit()
-
-console = Console()
-err_console = Console(stderr=True)
 
 # ---------------------------------------------------------------------------
 # Banner
@@ -339,21 +340,28 @@ def _create_output_dir(
     directory is not writable (e.g. when a previous ``sudo`` run left it
     owned by root).
     """
-    if output is not None:
-        base = output.parent if output.suffix else output
-        dirname = output.name if output.suffix else None
-    else:
-        base = Path("results")
-        dirname = None
+    is_file = False
+    if output is not None and output.suffix:
+        is_file = output.suffix.lower() in {".json", ".md", ".html", ".txt", ".xml", ".log", ".csv"}
 
-    if dirname is None:
+    if output is not None:
+        if is_file:
+            dirname = output.name
+            out = output
+        else:
+            if timestamp_dirs:
+                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                dirname = f"{target}_{ts}"
+            else:
+                dirname = target
+            out = output / dirname
+    else:
         if timestamp_dirs:
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             dirname = f"{target}_{ts}"
         else:
             dirname = target
-
-    out = (output if output is not None and output.suffix else base / dirname)
+        out = Path("results") / dirname
 
     try:
         out.mkdir(parents=True, exist_ok=True)
@@ -647,7 +655,7 @@ def scan_cmd(
     # ------------------------------------------------------------------
     # 4. Resume or fresh state
     # ------------------------------------------------------------------
-    state_manager = StateManager(target=target)
+    state_manager = StateManager(target=target, output_dir=output_dir)
 
     if resume:
         state = state_manager.load_state()
@@ -698,49 +706,55 @@ def scan_cmd(
     console_handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
     root_logger.addHandler(console_handler)
 
-    engine = ReconEngine(target=target, config=recon_config, state=state, quiet=quiet)
-
     try:
-        final_state = asyncio.run(engine.run())
-    except KeyboardInterrupt:
-        console.print(
-            "\n[bold yellow][!][/] [yellow]Scan interrupted"
-            " by user. State saved for --resume.[/yellow]"
-        )
-        state.save()
-        if not quiet and state.all_findings:
-            from recon_ninja.core.display import display_findings_panel
-            console.print("\n[bold]Findings collected so far:[/bold]")
-            display_findings_panel(state.all_findings)
-        raise typer.Exit(code=130)
-    except Exception as exc:
-        err_console.print(f"[bold red]Scan failed:[/bold red] {exc}")
-        state.save()
-        raise typer.Exit(code=1)
+        engine = ReconEngine(target=target, config=recon_config, state=state, quiet=quiet)
 
-    # ------------------------------------------------------------------
-    # 6. Display final summary
-    # ------------------------------------------------------------------
-    if not quiet:
-        from recon_ninja.core.display import display_scan_summary
-        display_scan_summary(final_state)
+        try:
+            final_state = asyncio.run(engine.run())
+        except KeyboardInterrupt:
+            console.print(
+                "\n[bold yellow][!][/] [yellow]Scan interrupted"
+                " by user. State saved for --resume.[/yellow]"
+            )
+            state.save()
+            if not quiet and state.all_findings:
+                from recon_ninja.core.display import display_findings_panel
+                console.print("\n[bold]Findings collected so far:[/bold]")
+                display_findings_panel(state.all_findings)
+            raise typer.Exit(code=130)
+        except Exception as exc:
+            err_console.print(f"[bold red]Scan failed:[/bold red] {exc}")
+            state.save()
+            raise typer.Exit(code=1)
 
-    # ------------------------------------------------------------------
-    # 7. Auto-add hostnames to /etc/hosts if --add-hosts or --htb
-    # ------------------------------------------------------------------
-    if (add_hosts or htb) and final_state.hostnames:
-        for hostname in final_state.hostnames:
-            success = add_to_hosts(resolved_ip, hostname)
-            if success and not quiet:
-                console.print(f"[dim]Added {resolved_ip} → {hostname} to /etc/hosts[/dim]")
-            elif not quiet:
-                err_console.print(
-                    f"[bold yellow][!][/] [yellow]Failed to add {hostname} to /etc/hosts[/yellow]"
-                )
+        # ------------------------------------------------------------------
+        # 6. Display final summary
+        # ------------------------------------------------------------------
+        if not quiet:
+            from recon_ninja.core.display import display_scan_summary
+            display_scan_summary(final_state)
 
-    # Final output path hint
-    if not quiet:
-        console.print(f"\n[dim]Results saved to: {final_state.output_dir}[/dim]")
+        # ------------------------------------------------------------------
+        # 7. Auto-add hostnames to /etc/hosts if --add-hosts or --htb
+        # ------------------------------------------------------------------
+        if (add_hosts or htb) and final_state.hostnames:
+            for hostname in final_state.hostnames:
+                success = add_to_hosts(resolved_ip, hostname)
+                if success and not quiet:
+                    console.print(f"[dim]Added {resolved_ip} → {hostname} to /etc/hosts[/dim]")
+                elif not quiet:
+                    err_console.print(
+                        f"[bold yellow][!][/] [yellow]Failed to add {hostname} to /etc/hosts[/yellow]"
+                    )
+
+        # Final output path hint
+        if not quiet:
+            console.print(f"\n[dim]Results saved to: {final_state.output_dir}[/dim]")
+    finally:
+        file_handler.close()
+        console_handler.close()
+        root_logger.removeHandler(file_handler)
+        root_logger.removeHandler(console_handler)
 
 
 # ---------------------------------------------------------------------------

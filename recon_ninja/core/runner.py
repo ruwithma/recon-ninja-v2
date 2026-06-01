@@ -200,11 +200,19 @@ async def run_tool_streaming(
         logger.error("Subprocess stdout stream is None")
         return
 
+    start_time = asyncio.get_event_loop().time()
     try:
         while True:
+            elapsed = asyncio.get_event_loop().time() - start_time
+            remaining = timeout - elapsed
+            if remaining <= 0:
+                logger.warning("Streaming timeout (%ds) for: %s", timeout, format_cmd(cmd))
+                timed_out = True
+                break
+
             try:
                 line_bytes = await asyncio.wait_for(
-                    proc.stdout.readline(), timeout=timeout
+                    proc.stdout.readline(), timeout=remaining
                 )
             except asyncio.TimeoutError:
                 logger.warning("Streaming timeout (%ds) for: %s", timeout, format_cmd(cmd))
@@ -300,13 +308,12 @@ async def run_multiple(
         for name, cmd, outfile in commands
     ]
 
-    await asyncio.gather(*tasks, return_exceptions=True)
+    gather_results = await asyncio.gather(*tasks, return_exceptions=True)
 
     # Handle any tasks that raised unexpected exceptions (shouldn't happen
     # inside run_tool, but guard against programming errors).
-    for task in tasks:
-        if task.exception() is not None:
-            exc = task.exception()
-            logger.error("Unexpected exception in run_multiple task: %s", exc)
+    for res in gather_results:
+        if isinstance(res, BaseException):
+            logger.error("Unexpected exception in run_multiple task: %s", res)
 
     return results

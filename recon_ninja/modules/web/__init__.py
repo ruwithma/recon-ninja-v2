@@ -850,7 +850,7 @@ async def run_web_module(
     port_results_list = await asyncio.gather(*port_tasks, return_exceptions=True)
 
     for result in port_results_list:
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             logger.error("Port scan task raised: %s", result)
             any_error = True
             continue

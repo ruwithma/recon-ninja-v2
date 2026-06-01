@@ -5,7 +5,7 @@ every completed phase so that a scan can be resumed with ``--resume``.
 
 State file location::
 
-    results/<target>/scan.state
+    results/<target>/state.json
 
 The state file is plain JSON so it is human-readable and diff-friendly.
 """
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_RESULTS_ROOT = Path("results")
 
 # Name of the state file inside a target directory
-_STATE_FILENAME = "scan.state"
+_STATE_FILENAME = "state.json"
 
 
 # ---------------------------------------------------------------------------
@@ -53,7 +53,7 @@ def _target_dir(target: str, results_root: Path | None = None) -> Path:
 
 
 def _state_path(target: str, results_root: Path | None = None) -> Path:
-    """Return the path to the ``scan.state`` file for *target*.
+    """Return the path to the ``state.json`` file for *target*.
 
     Parameters
     ----------
@@ -65,7 +65,7 @@ def _state_path(target: str, results_root: Path | None = None) -> Path:
     Returns
     -------
     Path
-        Absolute path to ``results/<target>/scan.state``.
+        Absolute path to ``results/<target>/state.json``.
     """
     return _target_dir(target, results_root) / _STATE_FILENAME
 
@@ -102,6 +102,7 @@ class StateManager:
         self,
         target: str,
         results_root: Path | None = None,
+        output_dir: Path | None = None,
     ) -> None:
         """Initialise the state manager for a given *target*.
 
@@ -112,11 +113,16 @@ class StateManager:
         results_root:
             Top-level results directory.  Defaults to ``results/`` under
             the current working directory.
+        output_dir:
+            Direct output directory. If provided, overrides results_root/target directory layout.
         """
         self.target: str = target
         self.results_root: Path = results_root or _DEFAULT_RESULTS_ROOT
-        self._state_path: Path = _state_path(target, self.results_root)
-        self._target_dir: Path = _target_dir(target, self.results_root)
+        if output_dir is not None:
+            self._target_dir = Path(output_dir).resolve()
+        else:
+            self._target_dir = _target_dir(target, self.results_root)
+        self._state_path: Path = self._target_dir / _STATE_FILENAME
         # In-memory cache — avoids repeated disk reads during a live scan.
         self._state: ScanState | None = None
 
@@ -156,7 +162,7 @@ class StateManager:
     # ------------------------------------------------------------------
 
     def _save(self, state: ScanState) -> None:
-        """Serialise *state* to the ``scan.state`` file.
+        """Serialise *state* to the ``state.json`` file.
 
         Creates the target directory if it does not already exist.
         Errors are logged but **not** raised — losing a checkpoint should
@@ -174,6 +180,7 @@ class StateManager:
                 "Failed to save scan state to %s: %s",
                 self._state_path,
                 exc,
+                exc_info=isinstance(exc, TypeError),
             )
 
     def save(self) -> None:
@@ -201,7 +208,7 @@ class StateManager:
             or corrupted.
         """
         if not self._state_path.is_file():
-            logger.info("No scan.state found at %s — cannot resume.", self._state_path)
+            logger.info("No state.json found at %s — cannot resume.", self._state_path)
             return None
 
         try:
@@ -305,7 +312,7 @@ class StateManager:
 
     @property
     def state_path(self) -> Path:
-        """Absolute path to the ``scan.state`` file."""
+        """Absolute path to the ``state.json`` file."""
         return self._state_path
 
     def completed_modules(self) -> list[str]:

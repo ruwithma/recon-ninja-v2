@@ -11,7 +11,8 @@ import json
 import logging
 import shutil
 import time
-import datetime as _dt
+from datetime import datetime
+import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -146,7 +147,7 @@ class ReconEngine:
         # Avoid adding duplicate handlers on resume / re-creation
         root_logger = logging.getLogger("recon_ninja")
         if not any(
-            isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", "") == str(log_path)
+            isinstance(h, logging.FileHandler) and getattr(h, "baseFilename", "") == str(log_path.resolve())
             for h in root_logger.handlers
         ):
             root_logger.addHandler(handler)
@@ -222,7 +223,7 @@ class ReconEngine:
             self.state.save()
             logger.debug("State saved after phase %d", phase_num)
 
-        self.state.end_time = self.state.end_time or _dt.datetime.now()
+        self.state.end_time = self.state.end_time or datetime.now()
         self.state.save()
         logger.info("=== ReconEngine finished for %s ===", self.target)
         return self.state
@@ -261,11 +262,11 @@ class ReconEngine:
             logger.info("Using RustScan for port discovery (path: %s)", rustscan_path)
             if not self.quiet:
                 console = get_console()
-                scan_desc = "top-1000 ports (fast mode)" if self.config.fast_mode else "ALL 65535 ports"
+                scan_desc = "ports 1-10000 (fast mode)" if self.config.fast_mode else "ALL 65535 ports"
                 console.print(f"  [dim]Using RustScan for port discovery ({scan_desc})...[/]")
 
-            # In fast mode: top-1000 ports; normal mode: ALL ports 1-65535
-            port_range = "1-1000" if self.config.fast_mode else "1-65535"
+            # In fast mode: ports 1-10000; normal mode: ALL ports 1-65535
+            port_range = "1-10000" if self.config.fast_mode else "1-65535"
 
             # Dynamically calculate ulimit and batch size to prevent OS permission/resource errors
             try:
@@ -486,7 +487,7 @@ class ReconEngine:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 logger.debug("HTTP probe exception: %s", result)
                 continue
             if result is not None:
@@ -646,7 +647,7 @@ class ReconEngine:
                 for line in stdout.splitlines():
                     if line.lower().startswith("location:"):
                         loc = line.split(":", 1)[1].strip()
-                        match = __import__("re").search(
+                        match = re.search(
                             r"https?://([^/:]+)", loc,
                         )
                         if match:
@@ -1002,7 +1003,7 @@ class ReconEngine:
                     if f.module == "web_dirfuzz":
                         if f.title.startswith("Vhost found:"):
                             vhost_findings.append(f)
-                        elif f.title.startswith("Fuzz:") or f.title.startswith("Path found:") or f.title.startswith("[") and "Path found:" in f.title:
+                        elif f.title.startswith("Fuzz:") or f.title.startswith("Path found:") or (f.title.startswith("[") and "Path found:" in f.title):
                             dirfuzz_findings.append(f)
             if dirfuzz_findings or vhost_findings:
                 display_discovered_paths(dirfuzz_findings, vhost_findings)
@@ -1763,11 +1764,9 @@ class ReconEngine:
 
         try:
             from recon_ninja.modules.attack_playbooks import run_attack_playbooks_module
-        except ImportError:
-            run_attack_playbooks_module = None
-
-        if run_attack_playbooks_module is not None:
             modules.append(("attack_playbooks", run_attack_playbooks_module))
+        except ImportError:
+            pass
 
         # Now filter: only keep modules that are relevant to detected services
         relevant = self._filter_relevant_modules(modules)

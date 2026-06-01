@@ -851,6 +851,8 @@ async def run_web_dirfuzz(  # noqa: C901
                 ferox_cmd.append("--no-recursion")
             else:
                 ferox_cmd.extend(["--depth", depth])
+            if url.startswith("https://"):
+                ferox_cmd.append("-k")
 
             # Give feroxbuster 1.5× the default timeout — directory
             # fuzzing is inherently slower than single-command tools.
@@ -939,16 +941,19 @@ async def run_web_dirfuzz(  # noqa: C901
                     )
     elif shutil.which("gobuster"):
         gobuster_out = output_dir / "gobuster_dir.txt"
+        gobuster_cmd = [
+            "gobuster", "dir",
+            "-u", url,
+            "-w", stage1_wl,
+            "-x", extensions,
+            "-t", threads,
+            "--timeout", "7s",
+            "-q",
+        ]
+        if url.startswith("https://"):
+            gobuster_cmd.append("-k")
         rc, stdout, stderr = await run_tool(
-            cmd=[
-                "gobuster", "dir",
-                "-u", url,
-                "-w", stage1_wl,
-                "-x", extensions,
-                "-t", threads,
-                "--timeout", "7s",
-                "-q",
-            ],
+            cmd=gobuster_cmd,
             output_file=gobuster_out,
             timeout=int(config.default_timeout * 1.5),
         )
@@ -1016,21 +1021,24 @@ async def run_web_dirfuzz(  # noqa: C901
         )
         if shutil.which("feroxbuster"):
             ferox_out_2 = output_dir / "feroxbuster_stage2.txt"
+            ferox_cmd_2 = [
+                "feroxbuster",
+                "-u", url,
+                "-w", wordlist,
+                "-x", extensions,
+                "-t", threads,
+                "--depth", depth,
+                "--timeout", "7",
+                "--connect-timeout", "5",
+                # No --dont-filter: let feroxbuster auto-filter
+                # catch-all/wildcard pages to avoid false positives
+                "--filter-code", "429,502,503",
+                "-q",
+            ]
+            if url.startswith("https://"):
+                ferox_cmd_2.append("-k")
             rc2, stdout2, stderr2 = await run_tool(
-                cmd=[
-                    "feroxbuster",
-                    "-u", url,
-                    "-w", wordlist,
-                    "-x", extensions,
-                    "-t", threads,
-                    "--depth", depth,
-                    "--timeout", "7",
-                    "--connect-timeout", "5",
-                    # No --dont-filter: let feroxbuster auto-filter
-                    # catch-all/wildcard pages to avoid false positives
-                    "--filter-code", "429,502,503",
-                    "-q",
-                ],
+                cmd=ferox_cmd_2,
                 output_file=ferox_out_2,
                 timeout=int(config.default_timeout * 1.5),
             )
@@ -1088,16 +1096,19 @@ async def run_web_dirfuzz(  # noqa: C901
 
         elif shutil.which("gobuster"):
             gobuster_out_2 = output_dir / "gobuster_dir_stage2.txt"
+            gobuster_cmd_2 = [
+                "gobuster", "dir",
+                "-u", url,
+                "-w", wordlist,
+                "-x", extensions,
+                "-t", threads,
+                "--timeout", "7s",
+                "-q",
+            ]
+            if url.startswith("https://"):
+                gobuster_cmd_2.append("-k")
             rc2, stdout2, stderr2 = await run_tool(
-                cmd=[
-                    "gobuster", "dir",
-                    "-u", url,
-                    "-w", wordlist,
-                    "-x", extensions,
-                    "-t", threads,
-                    "--timeout", "7s",
-                    "-q",
-                ],
+                cmd=gobuster_cmd_2,
                 output_file=gobuster_out_2,
                 timeout=int(config.default_timeout * 1.5),
             )
@@ -1175,12 +1186,15 @@ async def run_web_dirfuzz(  # noqa: C901
             # Resolve small subdomain list
             seclists_base = config.module_toggles.get("_seclists_base")
             custom_dir = config.module_toggles.get("_custom_dir")
+            custom_dir_str = custom_dir if isinstance(custom_dir, str) else None
             small_dns = (
                 resolve_wordlist(
                     "Discovery/DNS/subdomains-top1million-5000.txt",
-                    seclists_base, custom_dir,
+                    seclists_base,
+                    custom_dir_str,
                 )
-                if seclists_base else None
+                if isinstance(seclists_base, str)
+                else None
             )
             if small_dns and small_dns.is_file():
                 stage1_vhost_wl = str(small_dns)
@@ -1194,7 +1208,7 @@ async def run_web_dirfuzz(  # noqa: C901
         if shutil.which("gobuster"):
             vhost_out = output_dir / "gobuster_vhost.txt"
             vhost_url = url
-            cmd = [
+            vhost_cmd = [
                 "gobuster", "vhost",
                 "-u", vhost_url,
                 "-w", stage1_vhost_wl,
@@ -1202,8 +1216,10 @@ async def run_web_dirfuzz(  # noqa: C901
                 "-t", "20",
                 "-q",
             ]
+            if vhost_url.startswith("https://"):
+                vhost_cmd.append("-k")
             rc, stdout, stderr = await run_tool(
-                cmd=cmd,
+                cmd=vhost_cmd,
                 output_file=vhost_out,
                 timeout=int(config.default_timeout * 1.5),
             )
@@ -1214,7 +1230,7 @@ async def run_web_dirfuzz(  # noqa: C901
                     if "Found:" in line or "Status:" in line:
                         vhost = None
                         status_code = ""
-                        size = ""
+                        vhost_size = ""
                         m = re.search(r"Found:\s*([^\s:]+)", line)
                         if m:
                             vhost = m.group(1)
@@ -1228,7 +1244,7 @@ async def run_web_dirfuzz(  # noqa: C901
                             status_code = status_match.group(1)
                         size_match = re.search(r"Size:\s*(\d+)", line)
                         if size_match:
-                            size = size_match.group(1)
+                            vhost_size = size_match.group(1)
                         if vhost:
                             _register_vhost(vhost, target, state, config)
 
@@ -1240,8 +1256,8 @@ async def run_web_dirfuzz(  # noqa: C901
                         title_parts = [f"Vhost found: {vhost}"]
                         if status_code:
                             title_parts.append(f"Status: {status_code}")
-                        if size:
-                            title_parts.append(f"Size: {size}")
+                        if vhost_size:
+                            title_parts.append(f"Size: {vhost_size}")
                         clean_title = " ".join(title_parts)
 
                         # 401 = auth required = very interesting for CTF
@@ -1269,17 +1285,20 @@ async def run_web_dirfuzz(  # noqa: C901
 
         elif shutil.which("ffuf"):
             vhost_out = output_dir / "ffuf_vhost.json"
+            ffuf_cmd = [
+                "ffuf",
+                "-u", url,
+                "-H", f"Host: FUZZ.{vhost_hostname}",
+                "-w", stage1_vhost_wl,
+                "-mc", "200,301,302",
+                "-ac",  # auto-calibrate to filter out baseline noise/size
+                "-o", str(vhost_out),
+                "-of", "json",
+            ]
+            if url.startswith("https://"):
+                ffuf_cmd.append("-k")
             rc, stdout, stderr = await run_tool(
-                cmd=[
-                    "ffuf",
-                    "-u", url,
-                    "-H", f"Host: FUZZ.{vhost_hostname}",
-                    "-w", stage1_vhost_wl,
-                    "-mc", "200,301,302",
-                    "-ac",  # auto-calibrate to filter out baseline noise/size
-                    "-o", str(vhost_out),
-                    "-of", "json",
-                ],
+                cmd=ffuf_cmd,
                 output_file=vhost_out,
                 timeout=int(config.default_timeout * 1.5),
             )
@@ -1342,7 +1361,7 @@ async def run_web_dirfuzz(  # noqa: C901
             )
             if shutil.which("gobuster"):
                 vhost_out_2 = output_dir / "gobuster_vhost_stage2.txt"
-                cmd2 = [
+                vhost_cmd_2 = [
                     "gobuster", "vhost",
                     "-u", url,
                     "-w", vhost_wordlist,
@@ -1350,8 +1369,10 @@ async def run_web_dirfuzz(  # noqa: C901
                     "-t", "20",
                     "-q",
                 ]
+                if url.startswith("https://"):
+                    vhost_cmd_2.append("-k")
                 rc2, stdout2, stderr2 = await run_tool(
-                    cmd=cmd2,
+                    cmd=vhost_cmd_2,
                     output_file=vhost_out_2,
                     timeout=int(config.default_timeout * 1.5),
                 )
@@ -1362,7 +1383,7 @@ async def run_web_dirfuzz(  # noqa: C901
                         if "Found:" in line or "Status:" in line:
                             vhost = None
                             status_code = ""
-                            size = ""
+                            vhost_size = ""
                             m = re.search(r"Found:\s*([^\s:]+)", line)
                             if m:
                                 vhost = m.group(1)
@@ -1376,7 +1397,7 @@ async def run_web_dirfuzz(  # noqa: C901
                                 status_code = status_match.group(1)
                             size_match = re.search(r"Size:\s*(\d+)", line)
                             if size_match:
-                                size = size_match.group(1)
+                                vhost_size = size_match.group(1)
                             if vhost:
                                 _register_vhost(vhost, target, state, config)
 
@@ -1387,8 +1408,8 @@ async def run_web_dirfuzz(  # noqa: C901
                             title_parts = [f"Vhost found: {vhost}"]
                             if status_code:
                                 title_parts.append(f"Status: {status_code}")
-                            if size:
-                                title_parts.append(f"Size: {size}")
+                            if vhost_size:
+                                title_parts.append(f"Size: {vhost_size}")
                             clean_title = " ".join(title_parts)
 
                             vhost_sev = Severity.INFO

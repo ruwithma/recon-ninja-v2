@@ -55,9 +55,9 @@ class TestInitState:
     """Tests for StateManager.init_state()."""
 
     def test_init_state_creates_file(self, mgr: StateManager, results_root: Path) -> None:
-        """init_state() should create the scan.state file on disk."""
+        """init_state() should create the state.json file on disk."""
         mgr.init_state()
-        state_file = results_root / "10.10.10.5" / "scan.state"
+        state_file = results_root / "10.10.10.5" / "state.json"
         assert state_file.is_file()
 
     def test_init_state_creates_target_dir(self, mgr: StateManager, results_root: Path) -> None:
@@ -92,7 +92,7 @@ class TestInitState:
     def test_init_state_valid_json(self, mgr: StateManager, results_root: Path) -> None:
         """The created state file should contain valid JSON."""
         mgr.init_state()
-        state_file = results_root / "10.10.10.5" / "scan.state"
+        state_file = results_root / "10.10.10.5" / "state.json"
         raw = state_file.read_text(encoding="utf-8")
         data = json.loads(raw)  # should not raise
         assert data["target"] == "10.10.10.5"
@@ -119,14 +119,14 @@ class TestLoadState:
 
     def test_load_state_corrupted_json(self, initialised_mgr: StateManager, results_root: Path) -> None:
         """load_state() returns None for invalid JSON in the state file."""
-        state_file = results_root / "10.10.10.5" / "scan.state"
+        state_file = results_root / "10.10.10.5" / "state.json"
         state_file.write_text("{ this is not valid json !!!", encoding="utf-8")
         result = initialised_mgr.load_state()
         assert result is None
 
     def test_load_state_invalid_schema(self, initialised_mgr: StateManager, results_root: Path) -> None:
         """load_state() returns None for valid JSON with wrong schema."""
-        state_file = results_root / "10.10.10.5" / "scan.state"
+        state_file = results_root / "10.10.10.5" / "state.json"
         # Valid JSON but missing required fields
         state_file.write_text(json.dumps({"wrong": "data"}), encoding="utf-8")
         # This may or may not return None depending on how ScanState.from_dict handles it,
@@ -178,7 +178,7 @@ class TestMarkCompleted:
     def test_mark_completed_persists_to_disk(self, initialised_mgr: StateManager, results_root: Path) -> None:
         """mark_completed writes updated state to disk immediately."""
         initialised_mgr.mark_completed("web_enum")
-        state_file = results_root / "10.10.10.5" / "scan.state"
+        state_file = results_root / "10.10.10.5" / "state.json"
         raw = state_file.read_text(encoding="utf-8")
         data = json.loads(raw)
         assert "web_enum" in data["completed_modules"]
@@ -328,7 +328,7 @@ class TestStatePath:
 
     def test_state_path_property(self, mgr: StateManager, results_root: Path) -> None:
         """state_path returns the correct absolute path."""
-        expected = results_root.resolve() / "10.10.10.5" / "scan.state"
+        expected = results_root.resolve() / "10.10.10.5" / "state.json"
         assert mgr.state_path == expected
 
     def test_state_path_different_target(self, results_root: Path) -> None:

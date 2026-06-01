@@ -146,7 +146,7 @@ async def run_dns_module(
                                 f"is correctly configured to restrict AXFR."
                             ),
                             module=MODULE_NAME,
-                            evidence=extract_line(stdout, "Transfer") or extract_line(stdout, "XFR"),
+                            evidence=extract_line(stdout, "Transfer") or extract_line(stdout, "XFR") or "",
                         )
                     )
     else:
@@ -181,7 +181,16 @@ async def run_dns_module(
             from recon_ninja.utils.wordlists import resolve_wordlist
             seclists_base = config.module_toggles.get("_seclists_base")
             custom_dir = config.module_toggles.get("_custom_dir")
-            small_dns = resolve_wordlist("Discovery/DNS/subdomains-top1million-5000.txt", seclists_base, custom_dir) if seclists_base else None
+            custom_dir_str = custom_dir if isinstance(custom_dir, str) else None
+            small_dns = (
+                resolve_wordlist(
+                    "Discovery/DNS/subdomains-top1million-5000.txt",
+                    seclists_base,
+                    custom_dir_str,
+                )
+                if isinstance(seclists_base, str)
+                else None
+            )
             if small_dns and small_dns.is_file():
                 stage1_wl = small_dns
 

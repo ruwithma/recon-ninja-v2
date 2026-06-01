@@ -345,7 +345,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   {% endif %}
   <div class="finding-desc">{{ finding.description }}</div>
   {% if finding.evidence %}
-  <div class="finding-desc" style="margin-top:0.3rem;font-family:monospace;font-size:0.8rem">{{ finding.evidence[:500] }}</div>
+  <div class="finding-desc" style="margin-top:0.3rem;font-family:monospace;font-size:0.8rem;white-space:pre-wrap">{{ finding.evidence[:500] }}</div>
   {% endif %}
 </div>
 {% endfor %}
@@ -405,7 +405,7 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
 <h2>Suggested Attack Paths</h2>
 {% if attack_commands %}
 {% for cmd in attack_commands %}
-{% if cmd starts with "# ──" %}
+{% if cmd.startswith("# ──") %}
 <h3>{{ cmd | replace("# ──", "") | replace("──", "") | trim }}</h3>
 {% else %}
 <div class="command-block">{{ loop.index }}. {{ cmd }}</div>
@@ -1328,7 +1328,7 @@ def _generate_finding_driven_attack_paths(
         paths.append(_AttackPath(
             category="Lateral Movement",
             title="Kerberos — user enumeration",
-            command="kerbrute userenum --domain corp.local --dc {target} /usr/share/seclists/Usernames/xato-net-10-million-usernames.txt",
+            command=f"kerbrute userenum --domain corp.local --dc {target} /usr/share/seclists/Usernames/xato-net-10-million-usernames.txt",
             confidence="Low",
             priority=2,
         ))

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import textwrap
 
 from rich.align import Align
 from rich.console import Console
@@ -516,7 +517,7 @@ def display_findings_panel(findings: list[Finding]) -> None:  # noqa: C901
             lines.append(
                 f"  [{style}]{icon} {current_sev.value} ({count} findings)[/]"
             )
-            lines.append(f"  [{'─' * 40}]")
+            lines.append(f"  {'─' * 40}")
 
         cve_tag = f" [dim]({finding.cve})[/]" if finding.cve else ""
         desc = _truncate(finding.description, 100)
@@ -559,11 +560,12 @@ def display_findings_panel(findings: list[Finding]) -> None:  # noqa: C901
         lines.append(
             f"  [dim][INFO] INFO ({info_count} findings)[/]"
         )
-        lines.append(f"  [{'─' * 40}]")
+        lines.append(f"  {'─' * 40}")
         cat_parts = [f"{cat} ({cnt})" for cat, cnt in sorted(categories.items())]
-        lines.append(
-            f"    [dim]{', '.join(cat_parts[:8])}[/]"
-        )
+        cat_text = ", ".join(cat_parts[:8])
+        wrapped_cats = textwrap.wrap(cat_text, width=80)
+        for w_line in wrapped_cats:
+            lines.append(f"    [dim]{w_line}[/]")
         lines.append(
             "    [dim]See full report for details[/]"
         )
@@ -617,12 +619,14 @@ def display_next_steps(findings: list[Finding]) -> None:
         return
 
     lines: list[str] = []
-    for i, cmd in enumerate(commands, 1):
+    cmd_idx = 1
+    for cmd in commands:
         # Highlight comments differently from actual commands
         if cmd.startswith("#"):
-            lines.append(f"  [bold bright_cyan]{i}.[/]  [dim italic]{cmd}[/]")
+            lines.append(f"  [dim italic]{cmd}[/]")
         else:
-            lines.append(f"  [bold bright_cyan]{i}.[/]  [bright_green]{cmd}[/]")
+            lines.append(f"  [bold bright_cyan]{cmd_idx}.[/]  [bright_green]{cmd}[/]")
+            cmd_idx += 1
 
     content = "\n".join(lines)
     panel = Panel(
@@ -717,7 +721,8 @@ def display_attack_paths(state: ScanState) -> None:
         return
 
     lines: list[str] = []
-    for i, cmd in enumerate(all_cmds[:15], 1):
+    cmd_idx = 1
+    for cmd in all_cmds[:15]:
         # Style comments vs commands differently
         if cmd.startswith("#"):
             lines.append("")
@@ -726,8 +731,9 @@ def display_attack_paths(state: ScanState) -> None:
             )
         else:
             lines.append(
-                f"  [bold bright_cyan]{i:2d}.[/]  [bright_green]{cmd}[/]"
+                f"  [bold bright_cyan]{cmd_idx:2d}.[/]  [bright_green]{cmd}[/]"
             )
+            cmd_idx += 1
 
     content = "\n".join(lines)
     panel = Panel(

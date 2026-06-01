@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import aiofiles
+
 from recon_ninja.core.models import Finding, Severity
 
 # ---------------------------------------------------------------------------
@@ -27,7 +29,7 @@ LOOT_PATTERNS: dict[str, list[str]] = {
         r"user:\s*(\S+)",
     ],
     "hashes": [
-        r"[a-f0-9]{32}",
+        r"\b[a-f0-9]{32}\b",
         r"\$[0-9a-z]+\$\S+",
         r"[A-Z0-9]{32}:[a-f0-9]{32}",
     ],
@@ -101,6 +103,12 @@ async def extract_loot(output_dir: Path) -> dict[str, list[str]]:
     if not output_dir.is_dir():
         return loot
 
+    # Precompile regex patterns once at the beginning
+    compiled_loot_patterns = {
+        category: [re.compile(p) for p in patterns]
+        for category, patterns in LOOT_PATTERNS.items()
+    }
+
     # Walk the entire directory tree
     for filepath in output_dir.rglob("*"):
         if not filepath.is_file():
@@ -109,12 +117,12 @@ async def extract_loot(output_dir: Path) -> dict[str, list[str]]:
             continue
 
         try:
-            text = filepath.read_text(encoding="utf-8", errors="ignore")
+            async with aiofiles.open(filepath, mode="r", encoding="utf-8", errors="ignore") as f:
+                text = await f.read()
         except (OSError, PermissionError):
             continue
 
-        for category, patterns in LOOT_PATTERNS.items():
-            compiled_patterns = [re.compile(p) for p in patterns]
+        for category, compiled_patterns in compiled_loot_patterns.items():
             for pattern in compiled_patterns:
                 for match in pattern.finditer(text):
                     # Use group(1) if the pattern has a capture group,

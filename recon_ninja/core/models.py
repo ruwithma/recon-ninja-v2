@@ -65,11 +65,11 @@ class Severity(str, Enum):
     def icon(self) -> str:
         """Rich-compatible icon for display."""
         return {
-            "CRITICAL": "[CRIT]",
-            "HIGH": "[HIGH]",
-            "MEDIUM": "[MED ]",
-            "LOW": "[LOW ]",
-            "INFO": "[INFO]",
+            "CRITICAL": "💀",
+            "HIGH": "🔴",
+            "MEDIUM": "🟡",
+            "LOW": "🔵",
+            "INFO": "🔹",
         }[self.value]
 
     @property
@@ -287,16 +287,15 @@ class ScanState:
     available_tools: dict[str, bool] = field(default_factory=dict)
     current_phase: int = 0
     end_time: datetime | None = None
+    _hostname_set: set[str] = field(default_factory=set, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._hostname_set = set(self.hostnames)
+        self._hostname_set.update(self.hostnames)
 
     def add_hostname(self, hostname: str) -> None:
         """Add a hostname to the state list, preventing duplicates in a thread-safe manner."""
         if not hostname:
             return
-        if not hasattr(self, "_hostname_set"):
-            self._hostname_set = set(self.hostnames)
         if hostname not in self._hostname_set:
             self._hostname_set.add(hostname)
             self.hostnames.append(hostname)
@@ -517,7 +516,7 @@ class ReconConfig:
     # Default timeout per tool (seconds)
     default_timeout: int = 300
     # Per-module toggles: module_name → enabled
-    module_toggles: dict[str, bool] = field(default_factory=dict)
+    module_toggles: dict[str, Any] = field(default_factory=dict)
     # Custom nmap flags appended to every nmap call
     extra_nmap_flags: list[str] = field(default_factory=list)
     # Whether to skip vulnerability correlation phase
@@ -539,4 +538,4 @@ class ReconConfig:
 
         If the module is not present in module_toggles it defaults to enabled.
         """
-        return self.module_toggles.get(module_name, True)
+        return bool(self.module_toggles.get(module_name, True))
