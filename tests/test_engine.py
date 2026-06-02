@@ -373,7 +373,7 @@ class TestParsingHelpers:
 
         with (
             patch("recon_ninja.core.engine.shutil.which", side_effect=which_side_effect),
-            patch("recon_ninja.core.engine.run_multiple", new_callable=AsyncMock) as mock_run,
+            patch("recon_ninja.core.engine.run_multiple", new_callable=AsyncMock),
         ):
             await engine.phase4_osint()
 

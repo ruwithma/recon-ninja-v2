@@ -10,7 +10,7 @@
 
 1. [Project Structure](#project-structure)
 2. [Data Flow](#data-flow)
-3. [The 7-Phase Pipeline](#the-7-phase-pipeline)
+3. [The 9-Phase Pipeline](#the-9-phase-pipeline)
 4. [Core Modules](#core-modules)
 5. [Reconnaissance Modules](#reconnaissance-modules)
 6. [Utility Modules](#utility-modules)
@@ -33,7 +33,7 @@ recon_ninja/
 ├── core/
 │   ├── __init__.py
 │   ├── config.py            # 3-layer config merge (defaults < YAML < CLI)
-│   ├── engine.py            # Async orchestrator, 7-phase pipeline
+│   ├── engine.py            # Async orchestrator, 9-phase pipeline
 │   ├── models.py            # Dataclasses: Severity, Finding, ServiceInfo,
 │   │                        #   ModuleResult, ScanState, ReconConfig
 │   ├── runner.py            # Async subprocess execution
@@ -152,11 +152,11 @@ ScanState                       # Mutable scan state (JSON-serializable):
   ├── all_findings: list[Finding]
   ├── module_results: list[ModuleResult]
   ├── available_tools: dict[str, bool]
-  ├── current_phase             # 0–7, incremented after each phase
-  └── end_time
+  ├── current_phase             # 0–8, incremented after each phase
+  ├── end_time
   │
   ▼
-ReconEngine.run()               # Execute phases 1–7 sequentially
+ReconEngine.run()               # Execute phases 1–8 sequentially
   │   (skips already-completed phases on resume)
   │   Saves ScanState after every phase
   │
@@ -170,10 +170,10 @@ Reports                         # 00_SUMMARY.md, 00_SUMMARY.html (opt-in),
 
 ---
 
-## The 7-Phase Pipeline
+## The 9-Phase Pipeline
 
 The `ReconEngine` class in `core/engine.py` orchestrates all reconnaissance
-through a sequential 7-phase pipeline. Each phase is an async method.
+through a sequential 9-phase pipeline. Each phase is an async method.
 After each phase completes, `ScanState.current_phase` is incremented and the
 full state is serialized to disk (`scan.state`), enabling crash-safe resume.
 
@@ -405,6 +405,17 @@ Markdown report sections:
 HTML report: Self-contained dark-themed HTML document using an inline
 Jinja2 template with CSS variables for theming. Includes finding cards
 with severity color-coding, loot grid, and collapsible NSE script details.
+
+### Phase 8: Post-Exploitation Enumeration
+
+**Method:** `ReconEngine.phase8_postexploit()`
+
+Triggered if SSH credentials are provided via `--ssh-user` with either `--ssh-key` or `--ssh-pass`. Connects to the compromised box via SSH to gather internal telemetry and find privilege escalation vectors:
+- **Internal Services:** Parses `ss -tlnp` or `netstat -tlnp` for localhost-only ports.
+- **Process Audit:** Inspects running processes for cleartext secrets or tokens.
+- **SUID/Sudo Checks:** Lists SUID files and runs `sudo -l -n` to detect simple root transition vectors.
+- **Cron Jobs & Configurations:** Inspects crontab entries and sensitive files for writable configurations.
+- **Optional LinPEAS:** Downloads and runs the `linpeas.sh` script, parsing the ANSI color output to highlight high-risk findings.
 
 ---
 
@@ -986,7 +997,7 @@ The state file is plain JSON (human-readable, diff-friendly).
 
 1. User runs `reconninja <target> --resume`.
 2. `StateManager.load_state()` deserializes `scan.state`.
-3. `ReconEngine.run()` iterates phases 1–7, skipping any where
+3. `ReconEngine.run()` iterates phases 1–8, skipping any where
    `state.current_phase > phase_num`.
 4. Phase 3 additionally skips modules in `state.completed_modules`.
 5. On `KeyboardInterrupt` or exception, `state.save()` is called to

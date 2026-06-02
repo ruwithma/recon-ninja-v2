@@ -48,6 +48,9 @@ class TestWebModuleOrchestration:
             captured["tech_url"] = url
             return ModuleResult(module_name="web_tech", status="done")
 
+        async def fake_run_web_devtools(target, port, url, state, config, output_dir):
+            return ModuleResult(module_name="web_devtools", status="done")
+
         async def fake_run_web_dirfuzz(target, port, url, hostname, state, config, output_dir):
             captured["dirfuzz_url"] = url
             captured["dirfuzz_hostname"] = hostname
@@ -56,6 +59,7 @@ class TestWebModuleOrchestration:
         with (
             patch("recon_ninja.modules.web.run_web_core", side_effect=fake_run_web_core),
             patch("recon_ninja.modules.web.run_web_tech", side_effect=fake_run_web_tech),
+            patch("recon_ninja.modules.web.run_web_devtools", side_effect=fake_run_web_devtools),
             patch("recon_ninja.modules.web.run_web_dirfuzz", side_effect=fake_run_web_dirfuzz),
         ):
             result = await run_web_module("10.129.7.81", state, config, tmp_path)
@@ -363,6 +367,9 @@ class TestRecursiveVhostScanQueue:
         async def fake_run_web_tech(target, port, url, state, config, output_dir):
             return ModuleResult(module_name="web_tech", status="done")
 
+        async def fake_run_web_devtools(target, port, url, state, config, output_dir):
+            return ModuleResult(module_name="web_devtools", status="done")
+
         async def fake_run_web_dirfuzz(target, port, url, hostname, state, config, output_dir):
             scanned_hosts.append(hostname)
             # Simulate discovering a new virtual host on the first run
@@ -373,6 +380,7 @@ class TestRecursiveVhostScanQueue:
         with (
             patch("recon_ninja.modules.web.run_web_core", side_effect=fake_run_web_core),
             patch("recon_ninja.modules.web.run_web_tech", side_effect=fake_run_web_tech),
+            patch("recon_ninja.modules.web.run_web_devtools", side_effect=fake_run_web_devtools),
             patch("recon_ninja.modules.web.run_web_dirfuzz", side_effect=fake_run_web_dirfuzz),
         ):
             result = await run_web_module("10.129.7.81", state, config, tmp_path)

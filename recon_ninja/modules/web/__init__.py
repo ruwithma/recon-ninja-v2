@@ -405,7 +405,7 @@ async def _scan_port(
     # ================================================================
     if vhost_findings:
         console.print(
-            f"    [bold cyan][*][/] Scanning discovered vhosts for tech & exploits…"
+            "    [bold cyan][*][/] Scanning discovered vhosts for tech & exploits…"
         )
         for vf in vhost_findings[:5]:
             # Extract vhost hostname from the finding title

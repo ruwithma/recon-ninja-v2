@@ -392,7 +392,6 @@ def _load_cisa_kev(output_dir: Path | None = None) -> set[str]:
     if output_dir:
         cache_file = output_dir / "cisa_kev_cache.json"
         if cache_file.is_file():
-            import os
             import time as _time
             cache_age = _time.time() - cache_file.stat().st_mtime
             if cache_age < _CISA_KEV_CACHE_TTL:
@@ -1001,7 +1000,7 @@ async def run_vuln_correlate_module(
                     f.evidence += " | CISA KEV: ACTIVELY EXPLOITED"
                     # Add KEV reference to suggested commands
                     f.suggested_commands.append(
-                        f"https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+                        "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
                     )
             if kev_count > 0:
                 logger.info(

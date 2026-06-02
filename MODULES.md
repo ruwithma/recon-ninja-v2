@@ -1,6 +1,6 @@
 # ReconNinja v2 — Service Module Reference
 
-This document covers all 18 service modules, their external tool dependencies,
+This document covers all 20 service modules, their external tool dependencies,
 trigger conditions, findings, and the shared async interface they implement.
 
 ---
@@ -27,6 +27,8 @@ trigger conditions, findings, and the shared async interface they implement.
 - [SSL Module](#ssl-module)
 - [OSINT Module](#osint-module)
 - [Vulnerability Correlation Module](#vulnerability-correlation-module)
+- [Attack Playbooks Module](#attack-playbooks-module)
+- [Post-Exploitation Module](#post-exploitation-module)
 - [Tool Dependency Summary](#tool-dependency-summary)
 
 ---
@@ -896,6 +898,78 @@ by title.
 
 **Output directory:** `<output_dir>/vuln_correlate/`
 **Additional output:** `vuln_findings.json` — all findings serialized as JSON
+
+---
+
+## Attack Playbooks Module
+
+**Source:** `recon_ninja/modules/attack_playbooks.py`
+**Entry point:** `run_attack_playbooks_module()`
+**Trigger:** Runs when web services are present (or known web ports are open), after other service modules have finished so it can read detected technologies and services from the scan state.
+
+The module checks `state.detected_techs` and `state.services` to generate specific, actionable checklists and exploitation commands (playbooks) for the operator.
+
+### Playbook Database
+
+| Technology / Service | Default Severity | Key Attack Vectors & Steps |
+|---|---|---|
+| **Gitea** | HIGH | Check `/user/sign_up` and public repos. Check version for CVE-2024-32002. |
+| **Jupyter Notebook** | CRITICAL | Unauthenticated execution on `/tree`. Create kernel & execute system commands. |
+| **MCP Inspector** | CRITICAL | Test for CVE-2026-23744 unauthenticated RCE, probe `/api/mcp/tools`. |
+| **Splunk** | HIGH | Test for CVE-2024-36991 path traversal to read `splunk.secret`. |
+| **Grafana** | HIGH | Test for CVE-2024-9264 alert RCE, harvest DB credentials from data sources. |
+| **Swagger UI / OpenAPI** | MEDIUM | Map endpoints, check for parameter injection and IDORs. |
+| **SQLPad** | HIGH | Enumerate connections, extract database credentials, LFI. |
+| **Roundcube** | HIGH | Test for CVE-2025-49113 deserialization RCE, extract mail credentials. |
+| **Next.js** | HIGH | Test for CVE-2025-29927 middleware bypass via headers, leak `.env`. |
+| **Werkzeug Debugger** | CRITICAL | Compute debugger PIN using leaked files to execute commands. |
+| **SMB** | HIGH | Try null session, guest access, writable shares, crackmapexec spray. |
+| **Kerberos** | HIGH | Enumerate users with kerbrute, GetNPUsers, GetUserSPNs. |
+| **LDAP** | HIGH | Test anonymous bind, list users, fetch Service Principal Names. |
+| **FTP** | MEDIUM | Anonymous login, upload shells, inspect config backups. |
+| **Database** | HIGH | Check default/empty passwords (MySQL, MSSQL, Redis, MongoDB, Oracle). |
+
+**Key findings:**
+
+| Finding | Severity | Description |
+|---|---|---|
+| `Attack Playbook: <technology>` | CRITICAL–MEDIUM | Actionable attack path for detected application |
+| `Attack Playbook: <protocol> on port <N>` | HIGH–MEDIUM | Actionable network protocol attacks |
+| `Attack Playbook: Credential Reuse` | HIGH | Cross-referenced finding when credentials and target auth services are found |
+
+---
+
+## Post-Exploitation Module
+
+**Source:** `recon_ninja/modules/postexploit.py`
+**Entry point:** `run_postexploit_module()`
+**Trigger:** Runs during **Phase 8** if SSH credentials (`--ssh-user` with `--ssh-key` or `--ssh-pass`) are provided.
+
+The module connects to the target via SSH (using `sshpass` if password-based) and runs local enumeration commands to discover privilege escalation vectors.
+
+### Enumeration Checks
+
+1. **Internal Services:** Runs `ss -tlnp` or `netstat -tlnp` to discover services listening on `localhost` only.
+2. **Process Audit:** Inspects `/proc` and `ps` to search for leaked credentials (tokens, passwords, API keys) in process arguments.
+3. **SUID Binaries:** Scans the filesystem for SUID binaries, flagging known escalation vectors (e.g. `pkexec`, `find`, `nmap`, `python`).
+4. **Sudo Privileges:** Runs `sudo -l -n` to list commands the current user can run as root without a password.
+5. **Cron Jobs:** Inspects `/etc/crontab` and `/etc/cron.*` to find writable scripts executed by root.
+6. **Config Secrets:** Searches configuration directories (`/etc`, `/opt`, `/var/www`) for credentials/keys.
+7. **Writable Folders:** Detects writable paths in sensitive system directories.
+8. **Docker Environment:** Checks if the user is in the `docker` group (allowing container breakout) or if containers are running.
+9. **LinPEAS Integration:** If enabled via `config.module_toggles["linpeas"]`, downloads and runs `linpeas.sh` remotely, extracting red/yellow warnings.
+
+**Key findings:**
+
+| Finding | Severity | Description |
+|---|---|---|
+| `Internal Listening Service` | MEDIUM | Port listening locally that wasn't visible externally |
+| `Process with Credentials in Arguments` | HIGH | Password/token exposed in process lists |
+| `SUID Binary Escalation Vector` | HIGH | SUID binary can be abused to gain root shell |
+| `Sudo Command Escalation Vector` | HIGH | Binary can run as root via sudo without password |
+| `Writable Cron Job / Script` | HIGH | Root cron job points to a user-writable script |
+| `User in Docker Group` | HIGH | User can mount host `/` to gain root access |
+| `LinPEAS Critical Findings` | HIGH | Critical issues detected by LinPEAS |
 
 ---
 

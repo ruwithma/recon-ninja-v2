@@ -339,7 +339,7 @@ async def _analyze_js(
                         f"should not be exposed in frontend code."
                     ),
                     module="web_core",
-                    evidence=f"File: {js_path} | Pattern: {secret_name}",
+                    evidence=f"File: {js_path} | Pattern: {secret_name} | Match: {value}",
                     suggested_commands=[
                         f"curl -sL '{full_url}' | grep -i '{secret_name.lower().replace(' ', '.')}'  # Review full context",
                     ],

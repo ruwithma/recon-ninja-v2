@@ -305,7 +305,6 @@ def display_port_table(services: dict[int, ServiceInfo], techs: list | None = No
     # Build a port → tech map for supplementing missing product/version
     port_tech_map: dict[int, list] = {}
     if techs:
-        from recon_ninja.core.models import TechInfo
         for t in techs:
             port_tech_map.setdefault(t.port, []).append(t)
 
