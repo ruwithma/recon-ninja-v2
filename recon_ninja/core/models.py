@@ -532,6 +532,10 @@ class ReconConfig:
     is_domain: bool = False
     # Smart adaptive multi-stage fuzzing
     adaptive_fuzz: bool = True
+    # Nmap packet rate (packets per second)
+    nmap_min_rate: int = 1500
+    # Rustscan maximum concurrent sockets limit
+    rustscan_ulimit: int = 1500
 
     def is_module_enabled(self, module_name: str) -> bool:
         """Check whether a specific module is enabled.

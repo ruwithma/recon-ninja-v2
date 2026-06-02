@@ -115,7 +115,7 @@ class TestLoadConfig:
         assert isinstance(config.scan, ScanConfig)
         assert config.scan.default_threads == 10
         assert config.scan.default_timeout == 300
-        assert config.scan.nmap_min_rate == 5000
+        assert config.scan.nmap_min_rate == 1500
         assert config.scan.stealth_mode is False
 
     def test_load_config_from_file(self, tmp_path: Path) -> None:
@@ -211,8 +211,8 @@ class TestScanConfig:
         sc = ScanConfig()
         assert sc.default_threads == 10
         assert sc.default_timeout == 300
-        assert sc.nmap_min_rate == 5000
-        assert sc.rustscan_ulimit == 5000
+        assert sc.nmap_min_rate == 1500
+        assert sc.rustscan_ulimit == 1500
         assert sc.udp_enabled is False
         assert sc.stealth_mode is False
 

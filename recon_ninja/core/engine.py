@@ -275,7 +275,7 @@ class ReconEngine:
             except Exception:
                 soft, hard = 1024, 1024
 
-            ulimit_val = min(5000, hard)
+            ulimit_val = min(self.config.rustscan_ulimit, hard)
             cmd = [
                 rustscan_path,
                 "-a", self.target,
@@ -348,7 +348,7 @@ class ReconEngine:
             cmd.extend(["-p-"])
         cmd.extend([
             "-T4",
-            "--min-rate", "5000",
+            "--min-rate", str(self.config.nmap_min_rate),
             *self.config.extra_nmap_flags,
             self.target,
         ])

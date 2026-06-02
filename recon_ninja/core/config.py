@@ -28,8 +28,8 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "scan": {
         "default_threads": 10,
         "default_timeout": 300,
-        "nmap_min_rate": 5000,
-        "rustscan_ulimit": 5000,
+        "nmap_min_rate": 1500,
+        "rustscan_ulimit": 1500,
         "udp_enabled": False,
         "stealth_mode": False,
         "adaptive_fuzz": True,
@@ -75,8 +75,8 @@ class ScanConfig:
 
     default_threads: int = 10
     default_timeout: int = 300
-    nmap_min_rate: int = 5000
-    rustscan_ulimit: int = 5000
+    nmap_min_rate: int = 1500
+    rustscan_ulimit: int = 1500
     udp_enabled: bool = False
     stealth_mode: bool = False
     adaptive_fuzz: bool = True

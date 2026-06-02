@@ -181,7 +181,8 @@ def _build_recon_config(
     stealth: bool,
     aggressive: bool,
     ports: Optional[str],
-    rate: int,
+    rate: Optional[int],
+    ulimit: Optional[int],
     timeout: int,
     threads: int,
     no_web: bool,
@@ -212,6 +213,8 @@ def _build_recon_config(
         max_concurrent=threads or merge_cfg.scan.default_threads,
         default_timeout=timeout or merge_cfg.scan.default_timeout,
         adaptive_fuzz=merge_cfg.scan.adaptive_fuzz,
+        nmap_min_rate=rate or merge_cfg.scan.nmap_min_rate,
+        rustscan_ulimit=ulimit or merge_cfg.scan.rustscan_ulimit,
     )
 
     # --- Module toggles ---------------------------------------------------
@@ -259,9 +262,6 @@ def _build_recon_config(
 
     if ports:
         extra_flags.extend(["-p", ports])
-
-    if rate != 5000:
-        extra_flags.extend(["--min-rate", str(rate)])
 
     cfg.extra_nmap_flags = extra_flags
 
@@ -454,7 +454,8 @@ def scan_cmd(
     stealth: bool = typer.Option(False, "--stealth", help="Low-rate scanning (T2, --scan-delay 200ms)"),
     aggressive: bool = typer.Option(False, "--aggressive", help="Include potentially disruptive checks"),
     ports: Optional[str] = typer.Option(None, "--ports", help="Override port list (e.g. 80,443,8080)"),
-    rate: int = typer.Option(5000, "--rate", help="Nmap --min-rate override"),
+    rate: Optional[int] = typer.Option(None, "--rate", help="Nmap --min-rate override"),
+    ulimit: Optional[int] = typer.Option(None, "--ulimit", help="Rustscan --ulimit override"),
     timeout: int = typer.Option(300, "--timeout", help="Global per-tool timeout in seconds"),
     threads: int = typer.Option(10, "-t", "--threads", help="Max concurrent modules"),
     # Module toggles
@@ -590,6 +591,7 @@ def scan_cmd(
         aggressive=aggressive,
         ports=ports,
         rate=rate,
+        ulimit=ulimit,
         timeout=timeout,
         threads=threads,
         no_web=no_web,
