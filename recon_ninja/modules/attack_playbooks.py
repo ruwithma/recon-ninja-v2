@@ -367,7 +367,6 @@ async def run_attack_playbooks_module(
     # ------------------------------------------------------------------
     for port, svc in state.services.items():
         service_lower = svc.service.lower()
-        product_lower = svc.product.lower() if svc.product else ""
 
         # Determine which protocol playbook applies
         matching_protocol: str | None = None

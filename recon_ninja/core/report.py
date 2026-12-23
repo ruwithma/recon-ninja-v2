@@ -1180,7 +1180,7 @@ def _generate_finding_driven_attack_paths(
                 if wp in (8888, 8889, 9999):
                     paths.append(_AttackPath(
                         category="Initial Access",
-                        title=f"Jupyter token found",
+                        title="Jupyter token found",
                         command=f"curl -s http://{target}:{wp}/api/contents?token={token}",
                         confidence="High",
                         priority=0,
