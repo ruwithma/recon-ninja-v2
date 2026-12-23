@@ -35,10 +35,6 @@ from typing import Any
 
 import requests
 
-# Small delay between NVD API requests to respect rate limits
-_NVD_REQUEST_DELAY = 0.6  # seconds
-_GITHUB_REQUEST_DELAY = 0.3  # seconds
-
 from recon_ninja.core.models import (
     Finding,
     ModuleResult,
@@ -53,6 +49,10 @@ from recon_ninja.core.utils import module_guard
 logger = logging.getLogger(__name__)
 
 MODULE_NAME = "vuln_correlate"
+
+# Small delay between NVD API requests to respect rate limits
+_NVD_REQUEST_DELAY = 0.6  # seconds
+_GITHUB_REQUEST_DELAY = 0.3  # seconds
 
 # NVD API endpoint for CVE lookups
 _NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"

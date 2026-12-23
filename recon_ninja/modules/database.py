@@ -22,6 +22,7 @@ import re
 import shutil
 import time
 from pathlib import Path
+from typing import Any, Callable
 
 from recon_ninja.core.models import Finding, ModuleResult, ReconConfig, ScanState, Severity
 from recon_ninja.core.runner import run_tool
@@ -744,7 +745,6 @@ async def _enum_oracle(
 
 # ── Database type → enum function mapping ───────────────────────────────
 
-from typing import Callable, Any
 _DB_ENUM_FUNCS: dict[str, Callable[..., Any]] = {
     "mysql": _enum_mysql,
     "mssql": _enum_mssql,

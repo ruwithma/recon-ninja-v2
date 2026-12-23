@@ -271,9 +271,9 @@ class ReconEngine:
             # Dynamically calculate ulimit and batch size to prevent OS permission/resource errors
             try:
                 import resource
-                soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+                _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
             except Exception:
-                soft, hard = 1024, 1024
+                hard = 1024
 
             ulimit_val = min(self.config.rustscan_ulimit, hard)
             cmd = [
@@ -1107,7 +1107,7 @@ class ReconEngine:
             logger.debug("theHarvester not found — skipping")
 
         if commands:
-            results = await run_multiple(
+            await run_multiple(
                 commands,
                 max_concurrent=3,
                 timeout=self.config.default_timeout,
@@ -1997,17 +1997,7 @@ class ReconEngine:
         if not web_ports or not self.state.hostnames:
             return
 
-        # Identify vhosts we haven't scanned yet — a vhost is considered
-        # "already scanned" if we have detected techs for it on any port.
-        scanned_vhost_techs: set[str] = set()
-        for tech in self.state.detected_techs:
-            # tech names associated with non-primary hostnames indicate
-            # those vhosts have been scanned
-            pass  # We check differently below
-
-        # Actually, check which hostnames appear in evidence/description
-        # of existing techs.  Simpler: just track which vhost:port combos
-        # we've already scanned by looking at existing tech entries.
+        # Track which techs we already know about, by name and port.
         existing_tech_names = {(t.name, t.port) for t in self.state.detected_techs}
 
         new_vhosts = [

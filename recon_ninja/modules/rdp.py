@@ -249,12 +249,12 @@ async def run_rdp_module(
     if shutil.which("xfreerdp"):
         tool_suggestions.append(f"xfreerdp /v:{target} /u:<USER> /p:<PASS> /cert:ignore")
     else:
-        tool_suggestions.append(f"# Install xfreerdp: apt install freerdp2-x11")
+        tool_suggestions.append("# Install xfreerdp: apt install freerdp2-x11")
 
     if shutil.which("rdesktop"):
         tool_suggestions.append(f"rdesktop {target}")
     else:
-        tool_suggestions.append(f"# Install rdesktop: apt install rdesktop")
+        tool_suggestions.append("# Install rdesktop: apt install rdesktop")
 
     findings.append(
         Finding(
